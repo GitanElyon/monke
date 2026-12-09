@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="506" height="216" viewBox="0 0 506 216" role="img" aria-label="monke logo">
+  <title>monke logo</title>
+  <rect width="100%" height="100%" rx="16" fill="#0A0A0A"/>
+  <text x="33%" y="80" text-anchor="middle"
+    font-family="ui-monospace, monospace" font-size="18" font-weight="700" fill="#A0A0A0" xml:space="preserve">reject modernity, embrace</text>
+  <text x="32" y="48"
+    font-family="ui-monospace, monospace" font-size="32" font-weight="700" fill="#FFFF00" xml:space="preserve" text-anchor="start">
+    <tspan x="32" dy="0">               _</tspan>
+    <tspan x="32" dy="38"> _____ ___ ___| |_ ___</tspan>
+    <tspan x="32" dy="38">|     | . |   | '_| -_|</tspan>
+    <tspan x="32" dy="38">|_|_|_|___|_|_|_,_|___|</tspan></text>
+</svg>

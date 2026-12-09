@@ -5,12 +5,15 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, Clear, Paragraph},
 };
 
 use crate::app::App;
 use crate::layout::{MARGIN_X, wrap};
 use crate::typing::{Mode, Typing};
+
+/// The ASCII logo shown at the top of the escape menu.
+const LOGO: &str = include_str!("../assets/logo.txt");
 
 const ACCENT: Color = Color::Yellow;
 const UNTYPED: Color = Color::DarkGray;
@@ -46,6 +49,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_results(frame, area, app);
     } else {
         draw_test(frame, area, app);
+    }
+    if app.menu_open() {
+        draw_menu(frame, frame.area(), app);
     }
 }
 
@@ -251,6 +257,111 @@ fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
 }
 
+/// The escape menu: the logo, the current settings, and the version.
+fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
+    let logo: Vec<&str> = LOGO.lines().collect();
+    let rows = menu_rows(app);
+    let hint = "esc close · tab/↑↓ change · ctrl+c quit";
+
+    let row_width = rows
+        .iter()
+        .map(|(label, value)| label.len() + 2 + value.len())
+        .max()
+        .unwrap_or(0);
+    let content_width = logo
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(row_width)
+        .max(hint.len());
+    let width = (content_width as u16 + 6).min(area.width);
+    let height = (logo.len() + rows.len() + 5).min(area.height as usize) as u16;
+
+    let [_, middle, _] = Layout::vertical([
+        Constraint::Fill(1),
+        Constraint::Length(height),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    let [_, menu, _] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(width),
+        Constraint::Fill(1),
+    ])
+    .areas(middle);
+
+    frame.render_widget(Clear, menu);
+    let block = Block::bordered().border_style(Style::default().fg(DIM));
+    let inner = block.inner(menu);
+    frame.render_widget(block, menu);
+
+    let [logo_area, _, rows_area, _, hint_area] = Layout::vertical([
+        Constraint::Length(logo.len() as u16),
+        Constraint::Length(1),
+        Constraint::Min(rows.len() as u16),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+
+    let logo_width = logo
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let logo_lines: Vec<Line> = logo
+        .iter()
+        .map(|line| {
+            // Pad so every row is the same width and the glyphs line up
+            // when the block is centered.
+            let padded = format!("{line:<logo_width$}");
+            Line::from(Span::styled(
+                padded,
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ))
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(logo_lines).alignment(Alignment::Center),
+        logo_area,
+    );
+
+    let row_lines: Vec<Line> = rows
+        .iter()
+        .map(|(label, value)| {
+            Line::from(vec![
+                Span::styled(format!("{label:<10}"), Style::default().fg(DIM)),
+                Span::styled(value.clone(), Style::default().fg(CORRECT)),
+            ])
+        })
+        .collect();
+    let rows_area = Rect {
+        x: rows_area.x + 2,
+        width: rows_area.width.saturating_sub(4),
+        ..rows_area
+    };
+    frame.render_widget(Paragraph::new(row_lines), rows_area);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(DIM))))
+            .alignment(Alignment::Center),
+        hint_area,
+    );
+}
+
+fn menu_rows(app: &App) -> Vec<(&'static str, String)> {
+    let (mode, label, value) = match app.mode() {
+        Mode::Time(limit) => ("time", "time", format!("{}s", limit.as_secs())),
+        Mode::Words(count) => ("words", "words", count.to_string()),
+    };
+    vec![
+        ("mode", mode.to_string()),
+        (label, value),
+        ("version", env!("CARGO_PKG_VERSION").to_string()),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend};
@@ -279,6 +390,22 @@ mod tests {
             text.contains(app.typing().words()[0].as_str()),
             "first word missing"
         );
+    }
+
+    #[test]
+    fn draws_the_menu_over_the_test() {
+        let mut app = App::new(Mode::Time(std::time::Duration::from_secs(30)));
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let text = screen_text(&app);
+        assert!(text.contains("mode"));
+        assert!(text.contains("30s"));
+        assert!(text.contains(env!("CARGO_PKG_VERSION")));
+        assert!(text.contains("esc close"));
+        assert!(text.contains("ctrl+c quit"));
+        assert!(text.contains(LOGO.lines().next().unwrap()));
     }
 
     #[test]

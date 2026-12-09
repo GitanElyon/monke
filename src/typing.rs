@@ -88,6 +88,13 @@ impl Typing {
         limit.saturating_sub(self.elapsed())
     }
 
+    /// Push the start of the test forward, e.g. to pause the clock.
+    pub fn shift_start(&mut self, by: Duration) {
+        if let (Some(start), None) = (self.started_at, self.finished_at) {
+            self.started_at = Some(start + by);
+        }
+    }
+
     fn start(&mut self) {
         self.started_at.get_or_insert_with(Instant::now);
     }
@@ -245,6 +252,15 @@ mod tests {
         typing.space();
         assert_eq!(typing.current(), 1);
         assert_eq!(typing.typed(0), &['h', 'e', 'l', 'l', 'o']);
+    }
+
+    #[test]
+    fn shift_start_moves_the_clock_back() {
+        let mut typing = Typing::new(vec!["ab".into()]);
+        typing.type_char('a');
+        typing.shift_start(Duration::from_secs(1));
+        // The start is now in the future, so no time has elapsed.
+        assert_eq!(typing.elapsed(), Duration::ZERO);
     }
 
     #[test]

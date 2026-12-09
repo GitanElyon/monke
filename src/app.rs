@@ -1,6 +1,6 @@
 //! Application state and key handling.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -24,6 +24,9 @@ pub struct App {
     /// Remembered time-mode value, in seconds.
     time_secs: u64,
     typing: Typing,
+    menu_open: bool,
+    /// When the menu was opened mid-test, so the clock can be paused.
+    menu_paused_at: Option<Instant>,
     pub quit: bool,
 }
 
@@ -39,6 +42,8 @@ impl App {
             words_count,
             time_secs,
             typing,
+            menu_open: false,
+            menu_paused_at: None,
             quit: false,
         }
     }
@@ -56,6 +61,22 @@ impl App {
 
     pub fn typing(&self) -> &Typing {
         &self.typing
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    /// Open or close the escape menu, pausing a running test while it's open.
+    fn toggle_menu(&mut self) {
+        self.menu_open = !self.menu_open;
+        if self.menu_open {
+            if self.typing.started() && !self.typing.finished() {
+                self.menu_paused_at = Some(Instant::now());
+            }
+        } else if let Some(paused_at) = self.menu_paused_at.take() {
+            self.typing.shift_start(paused_at.elapsed());
+        }
     }
 
     pub fn restart(&mut self) {
@@ -94,10 +115,14 @@ impl App {
 
     /// Advance timers. Call once per event-loop iteration.
     pub fn tick(&mut self) {
+        if self.menu_open {
+            return;
+        }
         self.typing.tick(self.mode);
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        // Quitting is strictly delegated to ctrl+c.
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('c') {
                 self.quit = true;
@@ -105,8 +130,20 @@ impl App {
             return;
         }
 
+        if self.menu_open {
+            match key.code {
+                KeyCode::Esc => self.toggle_menu(),
+                KeyCode::Tab => self.toggle_mode(),
+                KeyCode::Up => self.adjust(true),
+                KeyCode::Down => self.adjust(false),
+                // Everything else, including typing, is ignored.
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
-            KeyCode::Esc => self.quit = true,
+            KeyCode::Esc => self.toggle_menu(),
             KeyCode::Tab => self.toggle_mode(),
             KeyCode::Enter => self.restart(),
             KeyCode::Up => self.adjust(true),
@@ -180,5 +217,51 @@ mod tests {
         assert!(app.typing().started());
         press(&mut app, KeyCode::Enter);
         assert!(!app.typing().started());
+    }
+
+    #[test]
+    fn esc_opens_and_closes_the_menu() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.menu_open());
+        assert!(!app.quit);
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.menu_open());
+        assert!(!app.quit);
+    }
+
+    #[test]
+    fn ctrl_c_is_the_only_way_to_quit() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.quit);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.quit);
+    }
+
+    #[test]
+    fn typing_is_ignored_while_the_menu_is_open() {
+        let mut app = App::new(Mode::Words(10));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('a'));
+        assert!(!app.typing().started());
+    }
+
+    #[test]
+    fn menu_pauses_the_clock() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+        press(&mut app, KeyCode::Char('a'));
+        std::thread::sleep(Duration::from_millis(30));
+
+        press(&mut app, KeyCode::Esc); // open
+        std::thread::sleep(Duration::from_millis(150));
+        press(&mut app, KeyCode::Esc); // close
+
+        let elapsed = app.typing().elapsed();
+        assert!(
+            elapsed < Duration::from_millis(120),
+            "time spent in the menu was counted: {elapsed:?}"
+        );
     }
 }

@@ -27,6 +27,10 @@ fn main() -> std::io::Result<()> {
             print!("{}", cli::HELP);
             return Ok(());
         }
+        Action::Version => {
+            println!("monke {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         Action::Run(mode) => mode,
     };
 

@@ -14,12 +14,13 @@ Options:
   -w, --words[=N]  Words mode with N words (default: 100)
   -t, --time[=N]   Time mode for N seconds (default: 30)
   -h, --help       Show this help
+      --version    Show the version
 
 Keys:
+  Esc        Open/close the menu
   Tab        Toggle between words and time mode
   Up/Down    Increase/decrease the word count or time
   Enter      Restart with new words
-  Esc        Quit
   Ctrl+C     Quit
 ";
 
@@ -27,6 +28,7 @@ Keys:
 pub enum Action {
     Run(Mode),
     Help,
+    Version,
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Action, String> {
@@ -35,6 +37,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Action, String> {
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Action::Help),
+            "--version" => return Ok(Action::Version),
             "-w" | "--words" => mode = Some(Mode::Words(DEFAULT_WORDS)),
             "-t" | "--time" => mode = Some(Mode::Time(Duration::from_secs(DEFAULT_TIME))),
             _ => {
@@ -151,5 +154,10 @@ mod tests {
     fn help_is_recognized() {
         assert_eq!(parse_args(&["--help"]).unwrap(), Action::Help);
         assert_eq!(parse_args(&["-h"]).unwrap(), Action::Help);
+    }
+
+    #[test]
+    fn version_is_recognized() {
+        assert_eq!(parse_args(&["--version"]).unwrap(), Action::Version);
     }
 }
