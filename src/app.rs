@@ -1,0 +1,180 @@
+//! Application state and key handling.
+
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::typing::{Mode, Typing};
+use crate::words;
+
+pub const DEFAULT_WORDS: usize = 100;
+pub const DEFAULT_TIME: u64 = 30;
+
+/// Presets cycled by the up/down arrows.
+const TIME_PRESETS: [u64; 5] = [15, 30, 60, 120, 300];
+const WORD_PRESETS: [usize; 6] = [10, 25, 50, 100, 200, 500];
+
+/// Enough words to outlast any time-mode test.
+const TIME_MODE_BUFFER: usize = 1_000;
+
+pub struct App {
+    mode: Mode,
+    /// Remembered words-mode value, kept while another mode is active.
+    words_count: usize,
+    /// Remembered time-mode value, in seconds.
+    time_secs: u64,
+    typing: Typing,
+    pub quit: bool,
+}
+
+impl App {
+    pub fn new(mode: Mode) -> Self {
+        let (words_count, time_secs) = match mode {
+            Mode::Words(count) => (count, DEFAULT_TIME),
+            Mode::Time(limit) => (DEFAULT_WORDS, limit.as_secs()),
+        };
+        let typing = Typing::new(words::words(Self::buffer_size(mode)));
+        Self {
+            mode,
+            words_count,
+            time_secs,
+            typing,
+            quit: false,
+        }
+    }
+
+    fn buffer_size(mode: Mode) -> usize {
+        match mode {
+            Mode::Time(_) => TIME_MODE_BUFFER,
+            Mode::Words(count) => count,
+        }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn typing(&self) -> &Typing {
+        &self.typing
+    }
+
+    pub fn restart(&mut self) {
+        self.typing = Typing::new(words::words(Self::buffer_size(self.mode)));
+    }
+
+    /// Switch between words and time mode, remembering each mode's value.
+    pub fn toggle_mode(&mut self) {
+        self.mode = match self.mode {
+            Mode::Words(_) => Mode::Time(Duration::from_secs(self.time_secs)),
+            Mode::Time(_) => Mode::Words(self.words_count),
+        };
+        self.restart();
+    }
+
+    /// Step the active mode's value to the next preset up or down.
+    pub fn adjust(&mut self, up: bool) {
+        let changed = match self.mode {
+            Mode::Words(count) => {
+                let next = next_preset(count, &WORD_PRESETS, up);
+                self.words_count = next;
+                self.mode = Mode::Words(next);
+                next != count
+            }
+            Mode::Time(limit) => {
+                let next = next_preset(limit.as_secs(), &TIME_PRESETS, up);
+                self.time_secs = next;
+                self.mode = Mode::Time(Duration::from_secs(next));
+                next != limit.as_secs()
+            }
+        };
+        if changed {
+            self.restart();
+        }
+    }
+
+    /// Advance timers. Call once per event-loop iteration.
+    pub fn tick(&mut self) {
+        self.typing.tick(self.mode);
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('c') {
+                self.quit = true;
+            }
+            return;
+        }
+
+        match key.code {
+            KeyCode::Esc => self.quit = true,
+            KeyCode::Tab => self.toggle_mode(),
+            KeyCode::Enter => self.restart(),
+            KeyCode::Up => self.adjust(true),
+            KeyCode::Down => self.adjust(false),
+            KeyCode::Backspace => self.typing.backspace(),
+            KeyCode::Char(' ') => self.typing.space(),
+            KeyCode::Char(c) => self.typing.type_char(c),
+            _ => {}
+        }
+    }
+}
+
+/// The nearest preset above (or below) the current value, clamped at the ends.
+fn next_preset<T: Copy + Ord>(current: T, presets: &[T], up: bool) -> T {
+    let next = if up {
+        presets.iter().copied().find(|&preset| preset > current)
+    } else {
+        presets
+            .iter()
+            .rev()
+            .copied()
+            .find(|&preset| preset < current)
+    };
+    next.unwrap_or(current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn tab_toggles_and_remembers_values() {
+        let mut app = App::new(Mode::Words(25));
+        assert_eq!(app.mode(), Mode::Words(25));
+
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
+
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(60)));
+
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.mode(), Mode::Words(25));
+    }
+
+    #[test]
+    fn up_down_cycle_presets() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(60)));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(15)));
+        // Clamped at the ends.
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn enter_restarts_the_test() {
+        let mut app = App::new(Mode::Words(10));
+        app.handle_key(key(KeyCode::Char('a')));
+        assert!(app.typing().started());
+        app.handle_key(key(KeyCode::Enter));
+        assert!(!app.typing().started());
+    }
+}

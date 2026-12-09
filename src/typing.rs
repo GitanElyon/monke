@@ -1,0 +1,303 @@
+//! The typing test state machine: what has been typed, where the caret is,
+//! and the statistics once the test is over.
+
+use std::time::{Duration, Instant};
+
+/// A typing test configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Type for a fixed amount of time.
+    Time(Duration),
+    /// Type a fixed number of words.
+    Words(usize),
+}
+
+/// A snapshot of the test's performance numbers.
+#[derive(Clone, Copy, Debug)]
+pub struct Stats {
+    /// Net words per minute: only correctly typed characters count.
+    pub wpm: f64,
+    /// Raw words per minute: every typed character counts.
+    pub raw_wpm: f64,
+    /// Correct keystrokes over all keystrokes, as a percentage.
+    pub accuracy: f64,
+    pub correct_chars: usize,
+    pub incorrect_chars: usize,
+    pub elapsed: Duration,
+}
+
+pub struct Typing {
+    words: Vec<String>,
+    /// What the typist entered for each word.
+    typed: Vec<Vec<char>>,
+    current: usize,
+    started_at: Option<Instant>,
+    finished_at: Option<Instant>,
+    keystrokes: u64,
+    correct_keystrokes: u64,
+}
+
+impl Typing {
+    pub fn new(words: Vec<String>) -> Self {
+        assert!(!words.is_empty(), "a typing test needs at least one word");
+        let count = words.len();
+        Self {
+            words,
+            typed: vec![Vec::new(); count],
+            current: 0,
+            started_at: None,
+            finished_at: None,
+            keystrokes: 0,
+            correct_keystrokes: 0,
+        }
+    }
+
+    pub fn words(&self) -> &[String] {
+        &self.words
+    }
+
+    /// What the typist has entered for the word at `index`.
+    pub fn typed(&self, index: usize) -> &[char] {
+        &self.typed[index]
+    }
+
+    pub fn current(&self) -> usize {
+        self.current
+    }
+
+    pub fn started(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    pub fn finished(&self) -> bool {
+        self.finished_at.is_some()
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        match (self.started_at, self.finished_at) {
+            (Some(start), Some(end)) => end.saturating_duration_since(start),
+            (Some(start), None) => start.elapsed(),
+            _ => Duration::ZERO,
+        }
+    }
+
+    pub fn remaining(&self, limit: Duration) -> Duration {
+        limit.saturating_sub(self.elapsed())
+    }
+
+    fn start(&mut self) {
+        self.started_at.get_or_insert_with(Instant::now);
+    }
+
+    fn finish(&mut self) {
+        self.finished_at.get_or_insert_with(Instant::now);
+    }
+
+    /// End a time-mode test once its limit has passed.
+    pub fn tick(&mut self, mode: Mode) {
+        if let Mode::Time(limit) = mode
+            && self.started()
+            && !self.finished()
+            && self.elapsed() >= limit
+        {
+            self.finish();
+        }
+    }
+
+    pub fn type_char(&mut self, c: char) {
+        if self.finished() {
+            return;
+        }
+
+        let position = self.typed[self.current].len();
+        let expected = self.words[self.current].chars().nth(position);
+
+        self.start();
+        self.typed[self.current].push(c);
+        self.keystrokes += 1;
+        if expected == Some(c) {
+            self.correct_keystrokes += 1;
+        }
+
+        // In words mode the last word ends the test.
+        if self.current + 1 == self.words.len()
+            && self.typed[self.current].len() >= self.words[self.current].chars().count()
+        {
+            self.finish();
+        }
+    }
+
+    /// Move on to the next word. Ignored if nothing has been typed yet.
+    pub fn space(&mut self) {
+        if self.finished() || self.typed[self.current].is_empty() {
+            return;
+        }
+
+        self.start();
+        self.keystrokes += 1;
+        if self.word_correct(self.current) {
+            self.correct_keystrokes += 1;
+        }
+
+        if self.current + 1 < self.words.len() {
+            self.current += 1;
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.finished() {
+            return;
+        }
+
+        if self.typed[self.current].pop().is_some() {
+            return;
+        }
+
+        // Backspace at the start of a word steps into the previous word.
+        // The next backspace deletes from there.
+        if self.current > 0 {
+            self.current -= 1;
+        }
+    }
+
+    fn word_correct(&self, index: usize) -> bool {
+        let word = &self.words[index];
+        let typed = &self.typed[index];
+        typed.len() == word.chars().count() && typed.iter().zip(word.chars()).all(|(a, b)| *a == b)
+    }
+
+    pub fn stats(&self) -> Stats {
+        let mut correct = 0usize;
+        let mut incorrect = 0usize;
+
+        for (index, word) in self.words.iter().enumerate() {
+            let typed = &self.typed[index];
+            for (position, c) in typed.iter().enumerate() {
+                if word.chars().nth(position) == Some(*c) {
+                    correct += 1;
+                } else {
+                    incorrect += 1;
+                }
+            }
+            // The space after a correctly typed word counts as a correct
+            // character once the typist has moved past it.
+            if index + 1 < self.words.len()
+                && typed.len() == word.chars().count()
+                && self.word_correct(index)
+                && !self.typed[index + 1].is_empty()
+            {
+                correct += 1;
+            }
+        }
+
+        let elapsed = self.elapsed();
+        let minutes = elapsed.as_secs_f64() / 60.0;
+        let (wpm, raw_wpm) = if minutes > 0.0 {
+            (
+                (correct as f64 / 5.0) / minutes,
+                ((correct + incorrect) as f64 / 5.0) / minutes,
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let accuracy = if self.keystrokes == 0 {
+            100.0
+        } else {
+            self.correct_keystrokes as f64 / self.keystrokes as f64 * 100.0
+        };
+
+        Stats {
+            wpm,
+            raw_wpm,
+            accuracy,
+            correct_chars: correct,
+            incorrect_chars: incorrect,
+            elapsed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_typing() -> Typing {
+        Typing::new(vec!["hello".into(), "world".into(), "again".into()])
+    }
+
+    #[test]
+    fn types_and_advances() {
+        let mut typing = test_typing();
+        for c in "hello".chars() {
+            typing.type_char(c);
+        }
+        assert!(typing.started());
+        typing.space();
+        assert_eq!(typing.current(), 1);
+        assert_eq!(typing.typed(0), &['h', 'e', 'l', 'l', 'o']);
+    }
+
+    #[test]
+    fn overtyping_is_allowed_and_counts_as_wrong() {
+        let mut typing = test_typing();
+        for c in "hello!!".chars() {
+            typing.type_char(c);
+        }
+        assert_eq!(typing.typed(0), &['h', 'e', 'l', 'l', 'o', '!', '!']);
+        let stats = typing.stats();
+        assert_eq!(stats.correct_chars, 5);
+        assert_eq!(stats.incorrect_chars, 2);
+    }
+
+    #[test]
+    fn backspace_deletes_then_walks_back() {
+        let mut typing = test_typing();
+        typing.type_char('h');
+        typing.type_char('i');
+        typing.space();
+        assert_eq!(typing.current(), 1);
+
+        typing.backspace(); // step back into word 0, nothing deleted yet
+        assert_eq!(typing.current(), 0);
+        assert_eq!(typing.typed(0), &['h', 'i']);
+
+        typing.backspace();
+        assert_eq!(typing.typed(0), &['h']);
+    }
+
+    #[test]
+    fn last_word_finishes_words_mode() {
+        let mut typing = Typing::new(vec!["ab".into()]);
+        typing.type_char('a');
+        assert!(!typing.finished());
+        typing.type_char('b');
+        assert!(typing.finished());
+    }
+
+    #[test]
+    fn time_limit_finishes_test() {
+        let mut typing = Typing::new(vec!["hello".into()]);
+        let mode = Mode::Time(Duration::from_millis(0));
+        typing.type_char('h');
+        typing.tick(mode);
+        assert!(typing.finished());
+    }
+
+    #[test]
+    fn accuracy_counts_mistakes_even_when_fixed() {
+        let mut typing = Typing::new(vec!["ab".into()]);
+        typing.type_char('x');
+        typing.backspace();
+        typing.type_char('a');
+        typing.type_char('b');
+        assert!(typing.stats().accuracy < 100.0);
+    }
+
+    #[test]
+    fn perfect_typing_is_accurate() {
+        let mut typing = Typing::new(vec!["ab".into()]);
+        typing.type_char('a');
+        typing.type_char('b');
+        assert_eq!(typing.stats().accuracy, 100.0);
+    }
+}
