@@ -2,6 +2,8 @@
 name = "monke"
 version = "0.1.0"
 edition = "2024"
+description = "return to monke with tui typing tests"
+license = "MIT"
 
 [dependencies]
 crossterm = "0.28"
