@@ -9,16 +9,15 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::layout::{MARGIN_X, wrap};
 use crate::typing::{Mode, Typing};
 
 const ACCENT: Color = Color::Yellow;
 const UNTYPED: Color = Color::DarkGray;
 const CORRECT: Color = Color::White;
-const WRONG: Color = Color::Red;
+const WRONG: Color = Color::LightRed;
+const EXTRA: Color = Color::Red;
 const DIM: Color = Color::DarkGray;
-
-/// Left and right margin for the words and the timer.
-const MARGIN_X: u16 = 4;
 
 /// Blank lines between the timer and the first line of text.
 const STATUS_GAP: u16 = 2;
@@ -31,10 +30,14 @@ fn correct_style() -> Style {
     Style::default().fg(CORRECT)
 }
 
+/// A wrong letter while the word is still active: red, no underline yet.
 fn wrong_style() -> Style {
-    Style::default()
-        .fg(WRONG)
-        .add_modifier(Modifier::UNDERLINED)
+    Style::default().fg(WRONG)
+}
+
+/// Letters typed past the end of a word: monkeytype uses a darker error tone.
+fn extra_style() -> Style {
+    Style::default().fg(EXTRA)
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -60,7 +63,7 @@ fn draw_test(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let rendered = visible_lines(area, app);
+    let rendered = visible_lines(area, app.typing());
 
     // Vertically center the block; the text itself stays left-aligned.
     let height = rendered.len() as u16;
@@ -81,9 +84,19 @@ fn draw_test(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// The up-to-three wrapped lines around the current word, styled.
-fn visible_lines(area: Rect, app: &App) -> Vec<Line<'static>> {
-    let typing = app.typing();
-    let lines = wrap(typing.words(), area.width as usize);
+fn visible_lines(area: Rect, typing: &Typing) -> Vec<Line<'static>> {
+    let width = area.width as usize;
+    // Overtyped words take up more room than their target text, so the
+    // following words reflow as extras are typed.
+    let lengths: Vec<usize> = (0..typing.words().len())
+        .map(|index| {
+            typing.words()[index]
+                .chars()
+                .count()
+                .max(typing.typed(index).len())
+        })
+        .collect();
+    let lines = wrap(&lengths, width);
     let current_line = lines
         .iter()
         .position(|line| line.iter().any(|(index, _)| *index == typing.current()))
@@ -99,7 +112,7 @@ fn visible_lines(area: Rect, app: &App) -> Vec<Line<'static>> {
         .iter()
         .skip(offset)
         .take(visible)
-        .map(|line| render_line(line, typing))
+        .map(|line| render_line(line, typing, width))
         .collect()
 }
 
@@ -124,32 +137,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// Greedy word wrap. Each line is a list of `(word index, starting column)`.
-fn wrap(words: &[String], width: usize) -> Vec<Vec<(usize, usize)>> {
-    let mut lines = Vec::new();
-    let mut line: Vec<(usize, usize)> = Vec::new();
-    let mut column = 0usize;
-
-    for (index, word) in words.iter().enumerate() {
-        let len = word.chars().count();
-        let needed = if line.is_empty() { len } else { len + 1 };
-        if !line.is_empty() && column + needed > width {
-            lines.push(std::mem::take(&mut line));
-            column = 0;
-        }
-        if !line.is_empty() {
-            column += 1;
-        }
-        line.push((index, column));
-        column += len;
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
-fn render_line(line: &[(usize, usize)], typing: &Typing) -> Line<'static> {
+fn render_line(line: &[(usize, usize)], typing: &Typing, width: usize) -> Line<'static> {
     let words = typing.words();
     let mut cells: Vec<(char, Style)> = Vec::new();
     let mut caret = None;
@@ -161,19 +149,36 @@ fn render_line(line: &[(usize, usize)], typing: &Typing) -> Line<'static> {
 
         let word = &words[*index];
         let typed = typing.typed(*index);
+        // Once a word is behind the caret, any mismatch marks the whole word.
+        let committed_incorrect = *index < typing.current() && !typing.word_correct(*index);
+
+        let mut letters: Vec<(char, Style)> = Vec::new();
         for (column, ch) in word.chars().enumerate() {
             // Mistakes show the expected letter, not what was typed.
             match typed.get(column) {
-                Some(c) if *c == ch => cells.push((ch, correct_style())),
-                Some(_) => cells.push((ch, wrong_style())),
-                None => cells.push((ch, untyped_style())),
+                Some(c) if *c == ch => letters.push((ch, correct_style())),
+                Some(_) => letters.push((ch, wrong_style())),
+                None => letters.push((ch, untyped_style())),
             }
         }
         // Overtyped characters have no expected letter, so show them as typed.
         for c in typed.iter().skip(word.chars().count()) {
-            cells.push((*c, wrong_style()));
+            letters.push((*c, extra_style()));
         }
-        if position + 1 < line.len() {
+
+        if committed_incorrect {
+            for (_, style) in letters.iter_mut() {
+                *style = style
+                    .add_modifier(Modifier::UNDERLINED)
+                    .underline_color(WRONG);
+            }
+        }
+
+        // Never run past the right edge of the line.
+        let room = width.saturating_sub(cells.len());
+        cells.extend(letters.into_iter().take(room));
+
+        if position + 1 < line.len() && cells.len() < width {
             cells.push((' ', untyped_style()));
         }
     }
@@ -181,10 +186,13 @@ fn render_line(line: &[(usize, usize)], typing: &Typing) -> Line<'static> {
     // The caret sits on the next character to type, or on the space after a
     // word that has been typed in full.
     if let Some(caret) = caret {
+        let caret = caret.min(cells.len());
         if caret < cells.len() {
             cells[caret].1 = cells[caret].1.add_modifier(Modifier::REVERSED);
-        } else {
+        } else if cells.len() < width {
             cells.push((' ', Style::default().add_modifier(Modifier::REVERSED)));
+        } else if let Some(last) = cells.last_mut() {
+            last.1 = last.1.add_modifier(Modifier::REVERSED);
         }
     }
 
@@ -348,18 +356,66 @@ mod tests {
     }
 
     #[test]
-    fn mistakes_show_the_expected_letter() {
+    fn mistakes_show_the_expected_letter_in_red() {
         let mut typing = Typing::new(vec!["cat".into(), "dog".into()]);
         typing.type_char('x');
-        let line = render_line(&[(0, 0), (1, 4)], &typing);
+        let line = render_line(&[(0, 0), (1, 4)], &typing, 80);
         assert!(line_text(&line).starts_with("cat"));
+        assert_eq!(line.spans[0].style.fg, Some(Color::LightRed));
+        // The underline only appears once the word is committed.
         assert!(
-            line.spans[0]
+            !line.spans[0]
                 .style
                 .add_modifier
-                .contains(Modifier::UNDERLINED),
-            "mistake should be underlined"
+                .contains(Modifier::UNDERLINED)
         );
+    }
+
+    #[test]
+    fn committed_mistakes_underline_the_whole_word() {
+        let mut typing = Typing::new(vec!["cat".into(), "dog".into()]);
+        typing.type_char('c');
+        typing.type_char('x'); // one wrong letter...
+        typing.space(); // ...commits the word
+
+        let line = render_line(&[(0, 0), (1, 4)], &typing, 80);
+        let underlined = |span: &Span<'_>| span.style.add_modifier.contains(Modifier::UNDERLINED);
+
+        // Every letter of the word is underlined, right or wrong.
+        for span in line.spans.iter().take(3) {
+            assert!(underlined(span), "{:?} should be underlined", span.content);
+            assert_eq!(span.style.underline_color, Some(Color::LightRed));
+        }
+        // But not the space or the next word.
+        assert!(!underlined(&line.spans[3]));
+        assert!(line.spans[4..].iter().all(|span| !underlined(span)));
+    }
+
+    #[test]
+    fn correctly_typed_words_stay_clean() {
+        let mut typing = Typing::new(vec!["cat".into(), "dog".into()]);
+        for c in "cat".chars() {
+            typing.type_char(c);
+        }
+        typing.space();
+        let line = render_line(&[(0, 0), (1, 4)], &typing, 80);
+        assert!(
+            line.spans
+                .iter()
+                .all(|span| !span.style.add_modifier.contains(Modifier::UNDERLINED))
+        );
+    }
+
+    #[test]
+    fn overtyped_words_wrap_to_the_next_line() {
+        let mut typing = Typing::new(vec!["aaaa".into(), "bbbb".into()]);
+        // "aaaa bbbb" fits in 9 columns; two extra letters push it over 10.
+        for c in "aaaazz".chars() {
+            typing.type_char(c);
+        }
+        let lines = visible_lines(Rect::new(0, 0, 10, 10), &typing);
+        assert!(line_text(&lines[0]).starts_with("aaaazz"));
+        assert!(line_text(&lines[1]).starts_with("bbbb"));
     }
 
     #[test]
@@ -368,23 +424,17 @@ mod tests {
         for c in "catzz".chars() {
             typing.type_char(c);
         }
-        let line = render_line(&[(0, 0), (1, 4)], &typing);
+        let line = render_line(&[(0, 0), (1, 4)], &typing, 80);
         assert!(line_text(&line).starts_with("catzz"));
     }
 
     #[test]
-    fn wrap_keeps_words_intact() {
-        let words: Vec<String> = ["alpha", "beta", "gamma", "delta"]
-            .iter()
-            .map(|w| w.to_string())
-            .collect();
-        let lines = wrap(&words, 12);
-        for line in &lines {
-            for (index, start) in line {
-                assert!(*start + words[*index].len() <= 12 || line.len() == 1);
-            }
+    fn extras_cap_at_the_line_end() {
+        let mut typing = Typing::new(vec!["cat".into(), "dog".into()]);
+        for c in "catzzz".chars() {
+            typing.type_char(c);
         }
-        // alpha beta (10 cols) fits, gamma (5) does not.
-        assert_eq!(lines[0].len(), 2);
+        let line = render_line(&[(0, 0)], &typing, 5);
+        assert_eq!(line_text(&line), "catzz");
     }
 }

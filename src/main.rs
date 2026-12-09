@@ -1,6 +1,7 @@
 mod app;
 mod cli;
 mod common;
+mod layout;
 mod typing;
 mod ui;
 mod words;

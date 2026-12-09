@@ -141,40 +141,44 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle_key(key(code));
+    }
+
     #[test]
     fn tab_toggles_and_remembers_values() {
         let mut app = App::new(Mode::Words(25));
         assert_eq!(app.mode(), Mode::Words(25));
 
-        app.handle_key(key(KeyCode::Tab));
+        press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
 
-        app.handle_key(key(KeyCode::Up));
+        press(&mut app, KeyCode::Up);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(60)));
 
-        app.handle_key(key(KeyCode::Tab));
+        press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Words(25));
     }
 
     #[test]
     fn up_down_cycle_presets() {
         let mut app = App::new(Mode::Time(Duration::from_secs(30)));
-        app.handle_key(key(KeyCode::Up));
+        press(&mut app, KeyCode::Up);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(60)));
-        app.handle_key(key(KeyCode::Down));
-        app.handle_key(key(KeyCode::Down));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(15)));
         // Clamped at the ends.
-        app.handle_key(key(KeyCode::Down));
+        press(&mut app, KeyCode::Down);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(15)));
     }
 
     #[test]
     fn enter_restarts_the_test() {
         let mut app = App::new(Mode::Words(10));
-        app.handle_key(key(KeyCode::Char('a')));
+        press(&mut app, KeyCode::Char('a'));
         assert!(app.typing().started());
-        app.handle_key(key(KeyCode::Enter));
+        press(&mut app, KeyCode::Enter);
         assert!(!app.typing().started());
     }
 }

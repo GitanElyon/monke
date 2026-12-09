@@ -26,6 +26,9 @@ pub struct Stats {
     pub elapsed: Duration,
 }
 
+/// How many extra letters monkeytype lets you type past a word's end.
+const EXTRA_LETTER_CAP: usize = 20;
+
 pub struct Typing {
     words: Vec<String>,
     /// What the typist entered for each word.
@@ -109,6 +112,12 @@ impl Typing {
             return;
         }
 
+        // Like monkeytype, a word can only grow 20 letters past its target.
+        let target = self.words[self.current].chars().count();
+        if self.typed[self.current].len() >= target + EXTRA_LETTER_CAP {
+            return;
+        }
+
         let position = self.typed[self.current].len();
         let expected = self.words[self.current].chars().nth(position);
 
@@ -160,7 +169,8 @@ impl Typing {
         }
     }
 
-    fn word_correct(&self, index: usize) -> bool {
+    /// Whether every typed letter of the word matches its target exactly.
+    pub fn word_correct(&self, index: usize) -> bool {
         let word = &self.words[index];
         let typed = &self.typed[index];
         typed.len() == word.chars().count() && typed.iter().zip(word.chars()).all(|(a, b)| *a == b)
@@ -235,6 +245,18 @@ mod tests {
         typing.space();
         assert_eq!(typing.current(), 1);
         assert_eq!(typing.typed(0), &['h', 'e', 'l', 'l', 'o']);
+    }
+
+    #[test]
+    fn extras_are_capped_twenty_past_the_word() {
+        let mut typing = Typing::new(vec!["ab".into(), "cd".into()]);
+        for c in "ab".chars() {
+            typing.type_char(c);
+        }
+        for _ in 0..30 {
+            typing.type_char('z');
+        }
+        assert_eq!(typing.typed(0).len(), 2 + EXTRA_LETTER_CAP);
     }
 
     #[test]
