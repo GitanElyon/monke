@@ -15,7 +15,7 @@ use crate::typing::{Mode, Typing};
 /// The ASCII logo shown at the top of the escape menu.
 const LOGO: &str = include_str!("../assets/logo.txt");
 
-const ACCENT: Color = Color::Yellow;
+const ACCENT: Color = Color::Rgb(0xE2, 0xB7, 0x14);
 const UNTYPED: Color = Color::DarkGray;
 const CORRECT: Color = Color::White;
 const WRONG: Color = Color::LightRed;
