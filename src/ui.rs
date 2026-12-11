@@ -261,7 +261,7 @@ fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     let logo: Vec<&str> = LOGO.lines().collect();
     let rows = menu_rows(app);
-    let hint = "esc close · tab/↑↓ change · ctrl+c quit";
+    let hint = "esc close · tab/↑↓ change · ←→ list · ctrl+c quit";
 
     let row_width = rows
         .iter()
@@ -358,6 +358,7 @@ fn menu_rows(app: &App) -> Vec<(&'static str, String)> {
     vec![
         ("mode", mode.to_string()),
         (label, value),
+        ("wordlist", app.word_list_name().to_string()),
         ("version", env!("CARGO_PKG_VERSION").to_string()),
     ]
 }
@@ -402,6 +403,8 @@ mod tests {
         let text = screen_text(&app);
         assert!(text.contains("mode"));
         assert!(text.contains("30s"));
+        assert!(text.contains("wordlist"));
+        assert!(text.contains("english"));
         assert!(text.contains(env!("CARGO_PKG_VERSION")));
         assert!(text.contains("esc close"));
         assert!(text.contains("ctrl+c quit"));

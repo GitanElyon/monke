@@ -53,6 +53,7 @@ Values must be attached with `=`: `-w=25`, not `-w 25`. If both `--words` and `-
 | ----------- | ---------------------------------- |
 | `Tab`       | Toggle between words and time mode |
 | `Up`/`Down` | Increase/decrease the count or time |
+| `Left`/`Right` | Change word list (while the menu is open) |
 | `Enter`     | Restart with new words             |
 | `Esc`       | Open/close the menu                |
 | `Ctrl+C`    | Quit                               |

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::typing::{Mode, Typing};
-use crate::words;
+use crate::words::WordLists;
 
 pub const DEFAULT_WORDS: usize = 100;
 pub const DEFAULT_TIME: u64 = 30;
@@ -24,6 +24,8 @@ pub struct App {
     /// Remembered time-mode value, in seconds.
     time_secs: u64,
     typing: Typing,
+    /// All word lists; `word_lists` selects the active one.
+    word_lists: WordLists,
     menu_open: bool,
     /// When the menu was opened mid-test, so the clock can be paused.
     menu_paused_at: Option<Instant>,
@@ -36,12 +38,14 @@ impl App {
             Mode::Words(count) => (count, DEFAULT_TIME),
             Mode::Time(limit) => (DEFAULT_WORDS, limit.as_secs()),
         };
-        let typing = Typing::new(words::words(Self::buffer_size(mode)));
+        let word_lists = WordLists::new();
+        let typing = Typing::new(word_lists.words(Self::buffer_size(mode)));
         Self {
             mode,
             words_count,
             time_secs,
             typing,
+            word_lists,
             menu_open: false,
             menu_paused_at: None,
             quit: false,
@@ -67,6 +71,18 @@ impl App {
         self.menu_open
     }
 
+    /// Name of the active word list, e.g. `"english_1k"`.
+    pub fn word_list_name(&self) -> &'static str {
+        self.word_lists.name()
+    }
+
+    /// Switch to the next/previous word list and restart with its words.
+    pub fn cycle_word_list(&mut self, next: bool) {
+        if self.word_lists.cycle(next) {
+            self.restart();
+        }
+    }
+
     /// Open or close the escape menu, pausing a running test while it's open.
     fn toggle_menu(&mut self) {
         self.menu_open = !self.menu_open;
@@ -80,7 +96,7 @@ impl App {
     }
 
     pub fn restart(&mut self) {
-        self.typing = Typing::new(words::words(Self::buffer_size(self.mode)));
+        self.typing = Typing::new(self.word_lists.words(Self::buffer_size(self.mode)));
     }
 
     /// Switch between words and time mode, remembering each mode's value.
@@ -136,6 +152,8 @@ impl App {
                 KeyCode::Tab => self.toggle_mode(),
                 KeyCode::Up => self.adjust(true),
                 KeyCode::Down => self.adjust(false),
+                KeyCode::Right => self.cycle_word_list(true),
+                KeyCode::Left => self.cycle_word_list(false),
                 // Everything else, including typing, is ignored.
                 _ => {}
             }
@@ -246,6 +264,41 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('a'));
         assert!(!app.typing().started());
+    }
+
+    #[test]
+    fn menu_left_right_cycle_word_lists() {
+        let mut app = App::new(Mode::Words(10));
+        assert_eq!(app.word_list_name(), "english"); // default: smallest
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.word_list_name(), "english_1k");
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.word_list_name(), "english_5k");
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.word_list_name(), "english_1k");
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Left); // wraps to the largest
+        assert_eq!(app.word_list_name(), "english_25k");
+    }
+
+    #[test]
+    fn changing_the_list_restarts_the_test() {
+        let mut app = App::new(Mode::Words(10));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(app.typing().started());
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Right);
+        assert!(!app.typing().started());
+    }
+
+    #[test]
+    fn left_right_outside_the_menu_do_nothing() {
+        let mut app = App::new(Mode::Words(10));
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.word_list_name(), "english");
     }
 
     #[test]
