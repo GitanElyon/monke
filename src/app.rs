@@ -17,6 +17,45 @@ const WORD_PRESETS: [usize; 6] = [10, 25, 50, 100, 200, 500];
 /// Enough words to outlast any time-mode test.
 const TIME_MODE_BUFFER: usize = 1_000;
 
+/// Largest values accepted through the menu's numeric editor.
+const MAX_TIME_SECS: u64 = 86_400;
+const MAX_WORDS: usize = 10_000;
+
+/// A selectable row of the escape menu. The version row is informational
+/// and not part of this list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuRow {
+    Mode,
+    Value,
+    Wordlist,
+    Punctuation,
+    Numbers,
+}
+
+impl MenuRow {
+    const ALL: [MenuRow; 5] = [
+        MenuRow::Mode,
+        MenuRow::Value,
+        MenuRow::Wordlist,
+        MenuRow::Punctuation,
+        MenuRow::Numbers,
+    ];
+
+    fn step(self, down: bool) -> MenuRow {
+        let index = MenuRow::ALL
+            .iter()
+            .position(|&row| row == self)
+            .unwrap_or(0);
+        let len = MenuRow::ALL.len();
+        let next = if down {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        MenuRow::ALL[next]
+    }
+}
+
 pub struct App {
     mode: Mode,
     /// Remembered words-mode value, kept while another mode is active.
@@ -26,7 +65,13 @@ pub struct App {
     typing: Typing,
     /// All word lists; `word_lists` selects the active one.
     word_lists: WordLists,
+    punctuation: bool,
+    numbers: bool,
     menu_open: bool,
+    /// The highlighted menu row.
+    menu_row: MenuRow,
+    /// In-progress numeric edit of the value row, if any.
+    editing: Option<String>,
     /// When the menu was opened mid-test, so the clock can be paused.
     menu_paused_at: Option<Instant>,
     pub quit: bool,
@@ -39,14 +84,18 @@ impl App {
             Mode::Time(limit) => (DEFAULT_WORDS, limit.as_secs()),
         };
         let word_lists = WordLists::new();
-        let typing = Typing::new(word_lists.words(Self::buffer_size(mode)));
+        let typing = Typing::new(word_lists.words(Self::buffer_size(mode), false, false));
         Self {
             mode,
             words_count,
             time_secs,
             typing,
             word_lists,
+            punctuation: false,
+            numbers: false,
             menu_open: false,
+            menu_row: MenuRow::Mode,
+            editing: None,
             menu_paused_at: None,
             quit: false,
         }
@@ -83,6 +132,84 @@ impl App {
         }
     }
 
+    pub fn punctuation(&self) -> bool {
+        self.punctuation
+    }
+
+    pub fn numbers(&self) -> bool {
+        self.numbers
+    }
+
+    /// The currently highlighted menu row.
+    pub fn menu_row(&self) -> MenuRow {
+        self.menu_row
+    }
+
+    /// The in-progress numeric edit, if the value row is being edited.
+    pub fn menu_editing(&self) -> Option<&str> {
+        self.editing.as_deref()
+    }
+
+    fn toggle_punctuation(&mut self) {
+        self.punctuation = !self.punctuation;
+        self.restart();
+    }
+
+    fn toggle_numbers(&mut self) {
+        self.numbers = !self.numbers;
+        self.restart();
+    }
+
+    fn move_selection(&mut self, down: bool) {
+        self.menu_row = self.menu_row.step(down);
+    }
+
+    /// Left/right on the highlighted row: step its value.
+    fn adjust_selected(&mut self, right: bool) {
+        match self.menu_row {
+            MenuRow::Mode => self.toggle_mode(),
+            MenuRow::Value => self.adjust(right),
+            MenuRow::Wordlist => self.cycle_word_list(right),
+            MenuRow::Punctuation => self.toggle_punctuation(),
+            MenuRow::Numbers => self.toggle_numbers(),
+        }
+    }
+
+    /// Enter on the highlighted row: edit it, or activate it.
+    fn activate_selected(&mut self) {
+        match self.menu_row {
+            MenuRow::Mode => self.toggle_mode(),
+            MenuRow::Value => self.editing = Some(String::new()),
+            MenuRow::Wordlist => self.cycle_word_list(true),
+            MenuRow::Punctuation => self.toggle_punctuation(),
+            MenuRow::Numbers => self.toggle_numbers(),
+        }
+    }
+
+    /// Apply the edited value (empty or zero leaves the setting unchanged).
+    fn commit_edit(&mut self) {
+        let Some(buffer) = self.editing.take() else {
+            return;
+        };
+        let Ok(value) = buffer.parse::<u64>() else {
+            return;
+        };
+        if value == 0 {
+            return;
+        }
+        match self.mode {
+            Mode::Time(_) => {
+                self.time_secs = value.min(MAX_TIME_SECS);
+                self.mode = Mode::Time(Duration::from_secs(self.time_secs));
+            }
+            Mode::Words(_) => {
+                self.words_count = (value.min(MAX_WORDS as u64)) as usize;
+                self.mode = Mode::Words(self.words_count);
+            }
+        }
+        self.restart();
+    }
+
     /// Open or close the escape menu, pausing a running test while it's open.
     fn toggle_menu(&mut self) {
         self.menu_open = !self.menu_open;
@@ -96,7 +223,11 @@ impl App {
     }
 
     pub fn restart(&mut self) {
-        self.typing = Typing::new(self.word_lists.words(Self::buffer_size(self.mode)));
+        self.typing = Typing::new(self.word_lists.words(
+            Self::buffer_size(self.mode),
+            self.punctuation,
+            self.numbers,
+        ));
     }
 
     /// Switch between words and time mode, remembering each mode's value.
@@ -147,14 +278,37 @@ impl App {
         }
 
         if self.menu_open {
+            if self.editing.is_some() {
+                // Editing the value row: digits, backspace, enter, esc.
+                match key.code {
+                    KeyCode::Esc => self.editing = None,
+                    KeyCode::Enter => self.commit_edit(),
+                    KeyCode::Backspace => {
+                        if let Some(buffer) = &mut self.editing {
+                            buffer.pop();
+                        }
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() => {
+                        if let Some(buffer) = &mut self.editing
+                            && buffer.len() < 6
+                        {
+                            buffer.push(c);
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // Navigating: up/down select a row, left/right change it,
+            // enter activates or edits it. Everything else is ignored.
             match key.code {
                 KeyCode::Esc => self.toggle_menu(),
-                KeyCode::Tab => self.toggle_mode(),
-                KeyCode::Up => self.adjust(true),
-                KeyCode::Down => self.adjust(false),
-                KeyCode::Right => self.cycle_word_list(true),
-                KeyCode::Left => self.cycle_word_list(false),
-                // Everything else, including typing, is ignored.
+                KeyCode::Up => self.move_selection(false),
+                KeyCode::Down => self.move_selection(true),
+                KeyCode::Left => self.adjust_selected(false),
+                KeyCode::Right => self.adjust_selected(true),
+                KeyCode::Enter => self.activate_selected(),
                 _ => {}
             }
             return;
@@ -272,6 +426,8 @@ mod tests {
         assert_eq!(app.word_list_name(), "english"); // default: smallest
 
         press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down); // wordlist row
         press(&mut app, KeyCode::Right);
         assert_eq!(app.word_list_name(), "english_1k");
         press(&mut app, KeyCode::Right);
@@ -290,8 +446,120 @@ mod tests {
         assert!(app.typing().started());
 
         press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down); // wordlist row
         press(&mut app, KeyCode::Right);
         assert!(!app.typing().started());
+    }
+
+    #[test]
+    fn menu_navigation_wraps_around() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.menu_row(), MenuRow::Mode);
+
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.menu_row(), MenuRow::Value);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.menu_row(), MenuRow::Wordlist);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.menu_row(), MenuRow::Value);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up); // wraps to the last row
+        assert_eq!(app.menu_row(), MenuRow::Numbers);
+    }
+
+    #[test]
+    fn left_right_only_change_the_selected_row() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+
+        press(&mut app, KeyCode::Esc);
+        // Mode row: Right toggles to words mode, nothing else changes.
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
+        assert_eq!(app.word_list_name(), "english");
+
+        // Value row: Right steps the word count preset.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Words(200));
+
+        // Wordlist row: Right cycles the list, mode is untouched.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.word_list_name(), "english_1k");
+        assert_eq!(app.mode(), Mode::Words(200));
+    }
+
+    #[test]
+    fn enter_edits_the_time_value() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down); // value row
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.menu_editing(), Some(""));
+
+        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('x')); // ignored
+        assert_eq!(app.menu_editing(), Some("45"));
+
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.menu_editing(), None);
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(45)));
+    }
+
+    #[test]
+    fn esc_cancels_an_edit() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Esc); // cancels the edit, menu stays open
+
+        assert_eq!(app.menu_editing(), None);
+        assert!(app.menu_open());
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn edit_backspace_and_empty_confirm() {
+        let mut app = App::new(Mode::Words(25));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter); // empty: no change
+        assert_eq!(app.mode(), Mode::Words(25));
+
+        press(&mut app, KeyCode::Enter);
+        for c in "123".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode(), Mode::Words(12));
+    }
+
+    #[test]
+    fn menu_toggles_punctuation_and_numbers() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+        assert!(!app.punctuation());
+        assert!(!app.numbers());
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down); // punctuation row
+        press(&mut app, KeyCode::Right);
+        assert!(app.punctuation());
+
+        press(&mut app, KeyCode::Down); // numbers row
+        press(&mut app, KeyCode::Enter);
+        assert!(app.numbers());
     }
 
     #[test]

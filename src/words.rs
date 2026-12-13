@@ -74,8 +74,27 @@ impl WordLists {
         words[fastrand::usize(..words.len())]
     }
 
-    pub fn words(&self, count: usize) -> Vec<String> {
-        (0..count).map(|_| self.word().to_string()).collect()
+    /// Generate `count` test words, applying monkeytype's punctuation and
+    /// numbers transforms when enabled.
+    pub fn words(&self, count: usize, punctuation: bool, numbers: bool) -> Vec<String> {
+        let mut generated = Vec::with_capacity(count);
+        let mut previous: Option<String> = None;
+
+        for index in 0..count {
+            let raw = self.word();
+            let mut word = if punctuation {
+                punctuate_word(previous.as_deref(), raw, index, count)
+            } else {
+                // Like monkeytype, words are lowercased without punctuation.
+                raw.to_lowercase()
+            };
+            if numbers && fastrand::f64() < 0.1 {
+                word = random_number();
+            }
+            previous = Some(word.clone());
+            generated.push(word);
+        }
+        generated
     }
 
     #[cfg(test)]
@@ -91,6 +110,110 @@ impl WordLists {
     #[cfg(test)]
     fn selected_words(&self) -> &[&'static str] {
         &self.lists[self.selected].words
+    }
+}
+
+/// Monkeytype's `getNumbers(4)`: 1–4 digits, the first never zero.
+fn random_number() -> String {
+    let len = fastrand::usize(1..=4);
+    let mut number = String::with_capacity(len);
+    number.push(char::from_digit(fastrand::u32(1..=9), 10).expect("digit"));
+    for _ in 1..len {
+        number.push(char::from_digit(fastrand::u32(0..=9), 10).expect("digit"));
+    }
+    number
+}
+
+fn capitalize_first(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Contractions monkeytype swaps in, e.g. `do` -> `don't` (from its
+/// `english-punctuation` pairs).
+fn contraction(word: &str) -> Option<&'static str> {
+    Some(match word.to_lowercase().as_str() {
+        "are" => "aren't",
+        "can" => "can't",
+        "could" => "couldn't",
+        "did" => "didn't",
+        "does" => "doesn't",
+        "do" => "don't",
+        "had" => "hadn't",
+        "has" => "hasn't",
+        "have" => "haven't",
+        "is" => "isn't",
+        "it" => "it's",
+        "i" => "i'm",
+        "you" => "you're",
+        "that" => "that's",
+        "must" => "mustn't",
+        "there" => "there's",
+        "he" => "he's",
+        "she" => "she's",
+        "we" => "we're",
+        "they" => "they're",
+        "should" => "shouldn't",
+        "was" => "wasn't",
+        "were" => "weren't",
+        "will" => "won't",
+        "would" => "wouldn't",
+        "going" => "goin'",
+        _ => return None,
+    })
+}
+
+/// Monkeytype's `punctuateWord` for English: capitalize at sentence starts,
+/// end sentences 10% of the time (always on the last word), and otherwise
+/// roll through quotes, brackets, `:`, `-`, `;`, `,` and contractions.
+fn punctuate_word(previous: Option<&str>, word: &str, index: usize, max_index: usize) -> String {
+    let last_char = previous.and_then(|prev| prev.chars().last());
+    let not_comma_or_period = !matches!(last_char, Some('.' | ','));
+
+    if index == 0 || matches!(last_char, Some('.' | '?' | '!')) {
+        capitalize_first(word)
+    } else if (fastrand::f64() < 0.1
+        && last_char != Some('.')
+        && last_char != Some(',')
+        && index != max_index.saturating_sub(2))
+        || index + 1 == max_index
+    {
+        let roll = fastrand::f64();
+        let terminator = if roll <= 0.8 {
+            '.'
+        } else if roll < 0.9 {
+            '?'
+        } else {
+            '!'
+        };
+        format!("{word}{terminator}")
+    } else if fastrand::f64() < 0.01 && not_comma_or_period {
+        format!("\"{word}\"")
+    } else if fastrand::f64() < 0.011 && not_comma_or_period {
+        format!("'{word}'")
+    } else if fastrand::f64() < 0.012 && not_comma_or_period {
+        format!("({word})")
+    } else if fastrand::f64() < 0.013 && !matches!(last_char, Some('.' | ',' | ';')) {
+        format!("{word}:")
+    } else if fastrand::f64() < 0.014 && not_comma_or_period && previous != Some("-") {
+        "-".to_string()
+    } else if fastrand::f64() < 0.015 && !matches!(last_char, Some('.' | ',' | ';')) {
+        format!("{word};")
+    } else if fastrand::f64() < 0.2 && last_char != Some(',') {
+        format!("{word},")
+    } else if fastrand::f64() < 0.5 {
+        match contraction(word) {
+            Some(replacement) if word.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                capitalize_first(replacement)
+            }
+            Some(replacement) => replacement.to_string(),
+            None => word.to_string(),
+        }
+    } else {
+        word.to_string()
     }
 }
 
@@ -180,9 +303,79 @@ mod tests {
         lists.cycle(true); // english_1k
         let allowed: std::collections::HashSet<&str> =
             lists.selected_words().iter().copied().collect();
-        assert_eq!(lists.words(50).len(), 50);
+        assert_eq!(lists.words(50, false, false).len(), 50);
         for _ in 0..200 {
             assert!(allowed.contains(lists.word()));
+        }
+    }
+
+    #[test]
+    fn punctuation_capitalizes_after_sentence_ends() {
+        assert_eq!(punctuate_word(None, "hello", 0, 10), "Hello");
+        assert_eq!(punctuate_word(Some("hi."), "there", 5, 10), "There");
+        assert_eq!(punctuate_word(Some("hi?"), "there", 5, 10), "There");
+        assert_eq!(punctuate_word(Some("hi!"), "there", 5, 10), "There");
+    }
+
+    #[test]
+    fn punctuation_ends_the_last_word() {
+        for _ in 0..50 {
+            let word = punctuate_word(Some("hi"), "there", 9, 10);
+            assert!(
+                word.ends_with(['.', '?', '!']),
+                "last word should end a sentence: {word:?}"
+            );
+            assert!(word.starts_with("there"), "{word:?}");
+        }
+    }
+
+    #[test]
+    fn punctuation_produces_contractions() {
+        let mut saw_contraction = false;
+        for _ in 0..200 {
+            let word = punctuate_word(Some("please"), "do", 5, 50);
+            assert!(
+                ["do", "don't", "-", "\"do\"", "'do'", "(do)"].contains(&word.as_str())
+                    || word.ends_with([',', '.', '?', '!', ':', ';']),
+                "unexpected punctuation result: {word:?}"
+            );
+            saw_contraction |= word == "don't";
+        }
+        assert!(saw_contraction, "no contraction was generated");
+    }
+
+    #[test]
+    fn numbers_replace_some_words_with_digits() {
+        let lists = WordLists::new();
+        let generated = lists.words(2_000, false, true);
+        let numeric: Vec<&String> = generated
+            .iter()
+            .filter(|word| word.chars().all(|c| c.is_ascii_digit()))
+            .collect();
+        assert!(
+            numeric.len() > 100,
+            "expected ~10% numbers, got {}",
+            numeric.len()
+        );
+        for number in &numeric {
+            assert!((1..=4).contains(&number.len()), "{number:?}");
+            assert!(!number.starts_with('0'), "{number:?}");
+        }
+        // Without the numbers toggle there are no digits at all.
+        assert!(
+            lists
+                .words(200, false, false)
+                .iter()
+                .all(|word| !word.chars().any(|c| c.is_ascii_digit()))
+        );
+    }
+
+    #[test]
+    fn punctuation_off_lowercases_everything() {
+        let mut lists = WordLists::new();
+        lists.cycle(false); // english_25k has plenty of capitals
+        for word in lists.words(500, false, false) {
+            assert_eq!(word, word.to_lowercase(), "{word:?}");
         }
     }
 

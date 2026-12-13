@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
 };
 
-use crate::app::App;
+use crate::app::{App, MenuRow};
 use crate::layout::{MARGIN_X, wrap};
 use crate::typing::{Mode, Typing};
 
@@ -261,11 +261,15 @@ fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     let logo: Vec<&str> = LOGO.lines().collect();
     let rows = menu_rows(app);
-    let hint = "esc close · tab/↑↓ change · ←→ list · ctrl+c quit";
+    let hint = if app.menu_editing().is_some() {
+        "type value · enter confirm · esc cancel"
+    } else {
+        "↑↓ select · ←→ change · enter edit · esc close"
+    };
 
     let row_width = rows
         .iter()
-        .map(|(label, value)| label.len() + 2 + value.len())
+        .map(|row| row.label.len() + 2 + row.value.len())
         .max()
         .unwrap_or(0);
     let content_width = logo
@@ -327,12 +331,35 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
         logo_area,
     );
 
+    let editing = app.menu_editing();
     let row_lines: Vec<Line> = rows
         .iter()
-        .map(|(label, value)| {
+        .map(|row| {
+            let selected = row.kind == Some(app.menu_row());
+            let (label_style, value_style, value) = if selected && editing.is_some() {
+                // The value being edited, with a text cursor.
+                let buffer = editing.unwrap_or("");
+                (
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    format!("{buffer}_"),
+                )
+            } else if selected {
+                (
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default().fg(CORRECT).add_modifier(Modifier::BOLD),
+                    row.value.clone(),
+                )
+            } else {
+                (
+                    Style::default().fg(DIM),
+                    Style::default().fg(CORRECT),
+                    row.value.clone(),
+                )
+            };
             Line::from(vec![
-                Span::styled(format!("{label:<10}"), Style::default().fg(DIM)),
-                Span::styled(value.clone(), Style::default().fg(CORRECT)),
+                Span::styled(format!("{:<12}", row.label), label_style),
+                Span::styled(value, value_style),
             ])
         })
         .collect();
@@ -350,16 +377,50 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn menu_rows(app: &App) -> Vec<(&'static str, String)> {
+/// One displayed menu row; `kind` is `None` for the informational version row.
+struct MenuRowData {
+    label: &'static str,
+    value: String,
+    kind: Option<MenuRow>,
+}
+
+fn menu_rows(app: &App) -> Vec<MenuRowData> {
     let (mode, label, value) = match app.mode() {
         Mode::Time(limit) => ("time", "time", format!("{}s", limit.as_secs())),
         Mode::Words(count) => ("words", "words", count.to_string()),
     };
+    let on_off = |enabled: bool| if enabled { "on" } else { "off" }.to_string();
     vec![
-        ("mode", mode.to_string()),
-        (label, value),
-        ("wordlist", app.word_list_name().to_string()),
-        ("version", env!("CARGO_PKG_VERSION").to_string()),
+        MenuRowData {
+            label: "mode",
+            value: mode.to_string(),
+            kind: Some(MenuRow::Mode),
+        },
+        MenuRowData {
+            label,
+            value,
+            kind: Some(MenuRow::Value),
+        },
+        MenuRowData {
+            label: "wordlist",
+            value: app.word_list_name().to_string(),
+            kind: Some(MenuRow::Wordlist),
+        },
+        MenuRowData {
+            label: "punctuation",
+            value: on_off(app.punctuation()),
+            kind: Some(MenuRow::Punctuation),
+        },
+        MenuRowData {
+            label: "numbers",
+            value: on_off(app.numbers()),
+            kind: Some(MenuRow::Numbers),
+        },
+        MenuRowData {
+            label: "version",
+            value: env!("CARGO_PKG_VERSION").to_string(),
+            kind: None,
+        },
     ]
 }
 
@@ -405,10 +466,33 @@ mod tests {
         assert!(text.contains("30s"));
         assert!(text.contains("wordlist"));
         assert!(text.contains("english"));
+        assert!(text.contains("punctuation"));
+        assert!(text.contains("numbers"));
+        assert!(text.contains("off"));
         assert!(text.contains(env!("CARGO_PKG_VERSION")));
         assert!(text.contains("esc close"));
-        assert!(text.contains("ctrl+c quit"));
+        assert!(text.contains("enter edit"));
         assert!(text.contains(LOGO.lines().next().unwrap()));
+    }
+
+    #[test]
+    fn menu_shows_the_value_being_edited() {
+        let mut app = App::new(Mode::Time(std::time::Duration::from_secs(30)));
+        let press = |app: &mut App, code: crossterm::event::KeyCode| {
+            app.handle_key(crossterm::event::KeyEvent::new(
+                code,
+                crossterm::event::KeyModifiers::NONE,
+            ));
+        };
+        press(&mut app, crossterm::event::KeyCode::Esc);
+        press(&mut app, crossterm::event::KeyCode::Down); // value row
+        press(&mut app, crossterm::event::KeyCode::Enter);
+        press(&mut app, crossterm::event::KeyCode::Char('4'));
+        press(&mut app, crossterm::event::KeyCode::Char('5'));
+
+        let text = screen_text(&app);
+        assert!(text.contains("45_"), "edit buffer with cursor missing");
+        assert!(text.contains("enter confirm"));
     }
 
     #[test]

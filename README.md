@@ -52,10 +52,11 @@ Values must be attached with `=`: `-w=25`, not `-w 25`. If both `--words` and `-
 | Key         | Action                             |
 | ----------- | ---------------------------------- |
 | `Tab`       | Toggle between words and time mode |
-| `Up`/`Down` | Increase/decrease the count or time |
-| `Left`/`Right` | Change word list (while the menu is open) |
-| `Enter`     | Restart with new words             |
+| `Up`/`Down` | Increase/decrease the count or time (outside the menu) |
 | `Esc`       | Open/close the menu                |
+| `↑`/`↓`     | Select a row (while the menu is open) |
+| `←`/`→`     | Change the selected row (while the menu is open) |
+| `Enter`     | Restart with new words; in the menu, edit/activate the selected row |
 | `Ctrl+C`    | Quit                               |
 
 ## Disclaimer

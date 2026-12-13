@@ -17,7 +17,8 @@ Options:
       --version    Show the version
 
 Keys:
-  Esc        Open/close the menu
+  Esc        Open/close the menu; inside, Up/Down select a row,
+             Left/Right change it, Enter edits or activates it
   Tab        Toggle between words and time mode
   Up/Down    Increase/decrease the word count or time
   Enter      Restart with new words
