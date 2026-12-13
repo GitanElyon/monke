@@ -36,16 +36,18 @@ cargo install --locked --path .
 ## Usage
 
 ```sh
-monke               # time mode, 30 seconds (the default)
-monke -t            # time mode, 30 seconds
-monke -t=60         # time mode, 60 seconds
-monke -w            # words mode, 100 words
-monke -w=25         # words mode, 25 words
-monke --words=50    # --words=N and --time=N also work
-monke --version     # print the version
+monke                    # time mode, 30 seconds (default)
+monke time               # time mode, 30 seconds
+monke time --seconds=60  # time mode, 60 seconds (-s also works)
+monke words              # words mode, 100 words
+monke words --words=25   # words mode, 25 words (-w also works)
+monke --version          # print the version
 ```
 
-Values must be attached with `=`: `-w=25`, not `-w 25`. If both `--words` and `--time` are given, the last one wins. `--help` shows the options and key bindings.
+Each command takes its value as a flag (`monke time --seconds 60`), and
+`monke time --help` / `monke words --help` show that command's options.
+With no command, time mode runs. Word counts and time limits can also be
+adjusted in the menu (`Esc`).
 
 ## Keys
 

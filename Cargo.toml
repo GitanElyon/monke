@@ -6,6 +6,7 @@ description = "return to monke with tui typing tests"
 license = "MIT"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
 fastrand = "2"
 ratatui = "0.29"

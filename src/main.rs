@@ -9,29 +9,10 @@ use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyEventKind};
 
-use crate::cli::Action;
 use crate::typing::Mode;
 
 fn main() -> std::io::Result<()> {
-    let action = match cli::parse(std::env::args().skip(1)) {
-        Ok(action) => action,
-        Err(message) => {
-            eprintln!("error: {message}");
-            eprintln!("try 'monke --help'");
-            std::process::exit(2);
-        }
-    };
-    let mode = match action {
-        Action::Help => {
-            print!("{}", cli::HELP);
-            return Ok(());
-        }
-        Action::Version => {
-            println!("monke {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
-        Action::Run(mode) => mode,
-    };
+    let mode = cli::parse();
 
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, mode);

@@ -1,164 +1,173 @@
-//! Command-line parsing.
+//! Command-line parsing: `monke <command> [args]`, defined with clap.
+//!
+//! With no command, the default is time mode. Each command's value is a
+//! flag (`monke time --seconds 60`, `monke words --words 25`) rather than a
+//! bare positional, and more commands (zen, coding, quotes, freewrite) can
+//! be added later without disturbing the existing ones.
 
 use std::time::Duration;
+
+use clap::{Parser, Subcommand};
 
 use crate::app::{DEFAULT_TIME, DEFAULT_WORDS};
 use crate::typing::Mode;
 
-pub const HELP: &str = "\
-monke - a terminal typing test
+/// Bounds accepted on the command line, matching the values the settings
+/// menu's numeric editor allows.
+const MAX_TIME_SECS: i64 = 86_400;
+const MAX_WORDS: i64 = 10_000;
 
-Usage: monke [OPTIONS]
-
-Options:
-  -w, --words[=N]  Words mode with N words (default: 100)
-  -t, --time[=N]   Time mode for N seconds (default: 30)
-  -h, --help       Show this help
-      --version    Show the version
-
+const AFTER_HELP: &str = "\
 Keys:
   Esc        Open/close the menu; inside, Up/Down select a row,
              Left/Right change it, Enter edits or activates it
   Tab        Toggle between words and time mode
   Up/Down    Increase/decrease the word count or time
   Enter      Restart with new words
-  Ctrl+C     Quit
-";
+  Ctrl+C     Quit";
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Action {
-    Run(Mode),
-    Help,
-    Version,
+#[derive(Parser, Debug)]
+#[command(name = "monke", version, about = "A terminal typing test", after_help = AFTER_HELP)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
 }
 
-pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Action, String> {
-    let mut mode = None;
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Time mode: type as many words as you can before the timer runs out
+    Time {
+        /// Seconds to type for
+        #[arg(
+            short = 's',
+            long = "seconds",
+            value_name = "SECS",
+            default_value_t = DEFAULT_TIME as i64,
+            value_parser = clap::value_parser!(i64).range(1..=MAX_TIME_SECS)
+        )]
+        seconds: i64,
+    },
+    /// Words mode: type a fixed number of words as fast as you can
+    Words {
+        /// Number of words to type
+        #[arg(
+            short = 'w',
+            long = "words",
+            alias = "count",
+            short_alias = 'c',
+            value_name = "N",
+            default_value_t = DEFAULT_WORDS as i64,
+            value_parser = clap::value_parser!(i64).range(1..=MAX_WORDS)
+        )]
+        words: i64,
+    },
+}
 
-    for arg in args {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(Action::Help),
-            "--version" => return Ok(Action::Version),
-            "-w" | "--words" => mode = Some(Mode::Words(DEFAULT_WORDS)),
-            "-t" | "--time" => mode = Some(Mode::Time(Duration::from_secs(DEFAULT_TIME))),
-            _ => {
-                if let Some(value) = arg
-                    .strip_prefix("-w=")
-                    .or_else(|| arg.strip_prefix("--words="))
-                {
-                    mode = Some(Mode::Words(parse_count(value)?));
-                } else if let Some(value) = arg
-                    .strip_prefix("-t=")
-                    .or_else(|| arg.strip_prefix("--time="))
-                {
-                    mode = Some(Mode::Time(Duration::from_secs(parse_seconds(value)?)));
-                } else if arg.parse::<u64>().is_ok() {
-                    return Err(format!("values must be attached: use -w={arg} or -t={arg}"));
-                } else {
-                    return Err(format!("unknown argument: {arg}"));
-                }
-            }
+impl Cli {
+    fn mode(self) -> Mode {
+        match self.command {
+            Some(Command::Time { seconds }) => Mode::Time(Duration::from_secs(seconds as u64)),
+            Some(Command::Words { words }) => Mode::Words(words as usize),
+            None => Mode::Time(Duration::from_secs(DEFAULT_TIME)),
         }
     }
-
-    Ok(Action::Run(
-        mode.unwrap_or(Mode::Time(Duration::from_secs(DEFAULT_TIME))),
-    ))
 }
 
-fn parse_count(value: &str) -> Result<usize, String> {
-    match value.parse::<usize>() {
-        Ok(count) if count > 0 => Ok(count),
-        _ => Err(format!("invalid word count: {value}")),
+/// Parse the process arguments. `--help`, `--version`, and parse errors are
+/// handled by clap itself (printing and exiting), as is conventional.
+pub fn parse() -> Mode {
+    match Cli::try_parse() {
+        Ok(cli) => cli.mode(),
+        Err(error) => error.exit(),
     }
 }
 
-fn parse_seconds(value: &str) -> Result<u64, String> {
-    match value.parse::<u64>() {
-        Ok(secs) if secs > 0 => Ok(secs),
-        _ => Err(format!("invalid time: {value}")),
-    }
+#[cfg(test)]
+fn parse_args(args: &[&str]) -> Result<Mode, String> {
+    Cli::try_parse_from(std::iter::once("monke").chain(args.iter().copied()))
+        .map(Cli::mode)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse_args(args: &[&str]) -> Result<Action, String> {
-        parse(args.iter().map(|arg| arg.to_string()))
-    }
+    use clap::error::ErrorKind;
 
     #[test]
     fn defaults_to_time() {
         assert_eq!(
             parse_args(&[]).unwrap(),
-            Action::Run(Mode::Time(Duration::from_secs(30)))
+            Mode::Time(Duration::from_secs(30))
         );
     }
 
     #[test]
-    fn mode_without_a_value_uses_its_default() {
-        assert_eq!(parse_args(&["-w"]).unwrap(), Action::Run(Mode::Words(100)));
+    fn time_subcommand() {
         assert_eq!(
-            parse_args(&["-t"]).unwrap(),
-            Action::Run(Mode::Time(Duration::from_secs(30)))
+            parse_args(&["time"]).unwrap(),
+            Mode::Time(Duration::from_secs(30))
+        );
+        assert_eq!(
+            parse_args(&["time", "--seconds", "60"]).unwrap(),
+            Mode::Time(Duration::from_secs(60))
+        );
+        assert_eq!(
+            parse_args(&["time", "-s", "45"]).unwrap(),
+            Mode::Time(Duration::from_secs(45))
+        );
+        assert_eq!(
+            parse_args(&["time", "--seconds=90"]).unwrap(),
+            Mode::Time(Duration::from_secs(90))
         );
     }
 
     #[test]
-    fn mode_with_a_value() {
+    fn words_subcommand() {
+        assert_eq!(parse_args(&["words"]).unwrap(), Mode::Words(100));
         assert_eq!(
-            parse_args(&["-w=25"]).unwrap(),
-            Action::Run(Mode::Words(25))
+            parse_args(&["words", "--words", "25"]).unwrap(),
+            Mode::Words(25)
         );
+        assert_eq!(parse_args(&["words", "-w", "10"]).unwrap(), Mode::Words(10));
+        assert_eq!(parse_args(&["words", "--words=7"]).unwrap(), Mode::Words(7));
+        // The --count/-c aliases mean the same thing.
         assert_eq!(
-            parse_args(&["-t=60"]).unwrap(),
-            Action::Run(Mode::Time(Duration::from_secs(60)))
+            parse_args(&["words", "--count", "5"]).unwrap(),
+            Mode::Words(5)
         );
-        assert_eq!(
-            parse_args(&["--words=7"]).unwrap(),
-            Action::Run(Mode::Words(7))
-        );
-        assert_eq!(
-            parse_args(&["--time=90"]).unwrap(),
-            Action::Run(Mode::Time(Duration::from_secs(90)))
-        );
+        assert_eq!(parse_args(&["words", "-c", "5"]).unwrap(), Mode::Words(5));
     }
 
     #[test]
-    fn rejects_detached_values() {
-        assert!(parse_args(&["-w", "25"]).is_err());
-        assert!(parse_args(&["--time", "60"]).is_err());
-    }
-
-    #[test]
-    fn last_mode_wins() {
-        assert_eq!(
-            parse_args(&["-w=5", "-t=10"]).unwrap(),
-            Action::Run(Mode::Time(Duration::from_secs(10)))
-        );
-        assert_eq!(
-            parse_args(&["-t=10", "-w=5"]).unwrap(),
-            Action::Run(Mode::Words(5))
-        );
-    }
-
-    #[test]
-    fn rejects_bad_values() {
-        assert!(parse_args(&["-w=0"]).is_err());
-        assert!(parse_args(&["-t=nope"]).is_err());
-        assert!(parse_args(&["-w="]).is_err());
+    fn rejects_bad_input() {
+        // Values are flags, not bare positionals.
+        assert!(parse_args(&["time", "60"]).is_err());
+        assert!(parse_args(&["words", "25"]).is_err());
+        // Out of range.
+        assert!(parse_args(&["time", "--seconds", "0"]).is_err());
+        assert!(parse_args(&["time", "--seconds", "86401"]).is_err());
+        assert!(parse_args(&["words", "--words", "0"]).is_err());
+        assert!(parse_args(&["words", "--words", "10001"]).is_err());
+        assert!(parse_args(&["words", "--words", "nope"]).is_err());
+        // Future commands are not implemented yet.
+        assert!(parse_args(&["zen"]).is_err());
+        assert!(parse_args(&["coding"]).is_err());
+        assert!(parse_args(&["quotes"]).is_err());
+        assert!(parse_args(&["freewrite"]).is_err());
+        // The old flag styles are gone.
+        assert!(parse_args(&["-m=w"]).is_err());
+        assert!(parse_args(&["--mode=words"]).is_err());
+        assert!(parse_args(&["-w"]).is_err());
         assert!(parse_args(&["--bogus"]).is_err());
+        assert!(parse_args(&["time", "--bogus"]).is_err());
     }
 
     #[test]
-    fn help_is_recognized() {
-        assert_eq!(parse_args(&["--help"]).unwrap(), Action::Help);
-        assert_eq!(parse_args(&["-h"]).unwrap(), Action::Help);
-    }
-
-    #[test]
-    fn version_is_recognized() {
-        assert_eq!(parse_args(&["--version"]).unwrap(), Action::Version);
+    fn help_and_version_are_clap_level() {
+        let help = Cli::try_parse_from(["monke", "--help"]).unwrap_err();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+        let version = Cli::try_parse_from(["monke", "--version"]).unwrap_err();
+        assert_eq!(version.kind(), ErrorKind::DisplayVersion);
     }
 }
