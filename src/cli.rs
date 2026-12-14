@@ -2,8 +2,8 @@
 //!
 //! With no command, the default is time mode. Each command's value is a
 //! flag (`monke time --seconds 60`, `monke words --words 25`) rather than a
-//! bare positional, and more commands (zen, coding, quotes, freewrite) can
-//! be added later without disturbing the existing ones.
+//! bare positional, and more commands (coding, quotes, freewrite) can be
+//! added later without disturbing the existing ones.
 
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ Keys:
              Left/Right change it, Enter edits or activates it
   Tab        Toggle between words and time mode
   Up/Down    Increase/decrease the word count or time
-  Enter      Restart with new words
+  Enter      Restart with new words; finish a zen test
   Ctrl+C     Quit";
 
 #[derive(Parser, Debug)]
@@ -61,6 +61,8 @@ enum Command {
         )]
         words: i64,
     },
+    /// Zen mode: type freely with no prompts or limits; Enter finishes
+    Zen,
 }
 
 impl Cli {
@@ -68,6 +70,7 @@ impl Cli {
         match self.command {
             Some(Command::Time { seconds }) => Mode::Time(Duration::from_secs(seconds as u64)),
             Some(Command::Words { words }) => Mode::Words(words as usize),
+            Some(Command::Zen) => Mode::Zen,
             None => Mode::Time(Duration::from_secs(DEFAULT_TIME)),
         }
     }
@@ -151,7 +154,6 @@ mod tests {
         assert!(parse_args(&["words", "--words", "10001"]).is_err());
         assert!(parse_args(&["words", "--words", "nope"]).is_err());
         // Future commands are not implemented yet.
-        assert!(parse_args(&["zen"]).is_err());
         assert!(parse_args(&["coding"]).is_err());
         assert!(parse_args(&["quotes"]).is_err());
         assert!(parse_args(&["freewrite"]).is_err());
@@ -161,6 +163,11 @@ mod tests {
         assert!(parse_args(&["-w"]).is_err());
         assert!(parse_args(&["--bogus"]).is_err());
         assert!(parse_args(&["time", "--bogus"]).is_err());
+    }
+
+    #[test]
+    fn zen_subcommand() {
+        assert_eq!(parse_args(&["zen"]).unwrap(), Mode::Zen);
     }
 
     #[test]

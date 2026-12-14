@@ -10,6 +10,8 @@ pub enum Mode {
     Time(Duration),
     /// Type a fixed number of words.
     Words(usize),
+    /// Free typing: no target text or limit, ends only on request.
+    Zen,
 }
 
 /// A snapshot of the test's performance numbers.
@@ -38,6 +40,9 @@ pub struct Typing {
     finished_at: Option<Instant>,
     keystrokes: u64,
     correct_keystrokes: u64,
+    /// Zen mode: the target text is whatever has been typed, so it grows
+    /// alongside `typed` and every keystroke is correct.
+    zen: bool,
 }
 
 impl Typing {
@@ -52,6 +57,21 @@ impl Typing {
             finished_at: None,
             keystrokes: 0,
             correct_keystrokes: 0,
+            zen: false,
+        }
+    }
+
+    /// A zen test: one empty word that grows with the typing.
+    pub fn zen() -> Self {
+        Self {
+            words: vec![String::new()],
+            typed: vec![Vec::new()],
+            current: 0,
+            started_at: None,
+            finished_at: None,
+            keystrokes: 0,
+            correct_keystrokes: 0,
+            zen: true,
         }
     }
 
@@ -103,6 +123,13 @@ impl Typing {
         self.finished_at.get_or_insert_with(Instant::now);
     }
 
+    /// End the test now (zen mode finishes only on request).
+    pub fn finish_now(&mut self) {
+        if self.started() {
+            self.finish();
+        }
+    }
+
     /// End a time-mode test once its limit has passed.
     pub fn tick(&mut self, mode: Mode) {
         if let Mode::Time(limit) = mode
@@ -116,6 +143,16 @@ impl Typing {
 
     pub fn type_char(&mut self, c: char) {
         if self.finished() {
+            return;
+        }
+
+        if self.zen {
+            // The typed character becomes the target text.
+            self.start();
+            self.typed[self.current].push(c);
+            self.words[self.current].push(c);
+            self.keystrokes += 1;
+            self.correct_keystrokes += 1;
             return;
         }
 
@@ -155,7 +192,12 @@ impl Typing {
             self.correct_keystrokes += 1;
         }
 
-        if self.current + 1 < self.words.len() {
+        if self.zen {
+            // Start a fresh word for whatever comes next.
+            self.current += 1;
+            self.words.push(String::new());
+            self.typed.push(Vec::new());
+        } else if self.current + 1 < self.words.len() {
             self.current += 1;
         }
     }
@@ -166,6 +208,9 @@ impl Typing {
         }
 
         if self.typed[self.current].pop().is_some() {
+            if self.zen {
+                self.words[self.current].pop();
+            }
             return;
         }
 
@@ -337,5 +382,60 @@ mod tests {
         typing.type_char('a');
         typing.type_char('b');
         assert_eq!(typing.stats().accuracy, 100.0);
+    }
+
+    fn type_text(typing: &mut Typing, text: &str) {
+        for c in text.chars() {
+            if c == ' ' {
+                typing.space();
+            } else {
+                typing.type_char(c);
+            }
+        }
+    }
+
+    #[test]
+    fn zen_typed_text_becomes_the_words() {
+        let mut typing = Typing::zen();
+        type_text(&mut typing, "hi there");
+        assert_eq!(typing.words(), ["hi".to_string(), "there".to_string()]);
+        assert_eq!(typing.typed(0), &['h', 'i']);
+        assert_eq!(typing.current(), 1);
+    }
+
+    #[test]
+    fn zen_backspace_deletes_from_word_and_target() {
+        let mut typing = Typing::zen();
+        type_text(&mut typing, "ab cd");
+
+        typing.backspace();
+        assert_eq!(typing.words()[1], "c");
+        typing.backspace(); // empties word 1
+        typing.backspace(); // steps back into word 0
+        assert_eq!(typing.current(), 0);
+        typing.backspace();
+        assert_eq!(typing.words()[0], "a");
+        assert_eq!(typing.typed(0), &['a']);
+    }
+
+    #[test]
+    fn zen_has_no_mistakes() {
+        let mut typing = Typing::zen();
+        type_text(&mut typing, "xyz abc");
+        let stats = typing.stats();
+        assert_eq!(stats.accuracy, 100.0);
+        assert_eq!(stats.incorrect_chars, 0);
+        // 3 + 3 letters, plus the space after the first word.
+        assert_eq!(stats.correct_chars, 7);
+    }
+
+    #[test]
+    fn zen_ends_only_on_request() {
+        let mut typing = Typing::zen();
+        typing.type_char('a');
+        typing.tick(Mode::Zen);
+        assert!(!typing.finished());
+        typing.finish_now();
+        assert!(typing.finished());
     }
 }

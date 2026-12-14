@@ -41,6 +41,7 @@ monke time               # time mode, 30 seconds
 monke time --seconds=60  # time mode, 60 seconds (-s also works)
 monke words              # words mode, 100 words
 monke words --words=25   # words mode, 25 words (-w also works)
+monke zen                # free typing, no prompts or limits
 monke --version          # print the version
 ```
 
@@ -58,7 +59,7 @@ adjusted in the menu (`Esc`).
 | `Esc`       | Open/close the menu                |
 | `↑`/`↓`     | Select a row (while the menu is open) |
 | `←`/`→`     | Change the selected row (while the menu is open) |
-| `Enter`     | Restart with new words; in the menu, edit/activate the selected row |
+| `Enter`     | Restart with new words; finish a zen test; in the menu, edit/activate the selected row |
 | `Ctrl+C`    | Quit                               |
 
 ## Disclaimer

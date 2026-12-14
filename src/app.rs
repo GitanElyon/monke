@@ -82,9 +82,14 @@ impl App {
         let (words_count, time_secs) = match mode {
             Mode::Words(count) => (count, DEFAULT_TIME),
             Mode::Time(limit) => (DEFAULT_WORDS, limit.as_secs()),
+            Mode::Zen => (DEFAULT_WORDS, DEFAULT_TIME),
         };
         let word_lists = WordLists::new();
-        let typing = Typing::new(word_lists.words(Self::buffer_size(mode), false, false));
+        let typing = if mode == Mode::Zen {
+            Typing::zen()
+        } else {
+            Typing::new(word_lists.words(Self::buffer_size(mode), false, false))
+        };
         Self {
             mode,
             words_count,
@@ -105,6 +110,7 @@ impl App {
         match mode {
             Mode::Time(_) => TIME_MODE_BUFFER,
             Mode::Words(count) => count,
+            Mode::Zen => 0,
         }
     }
 
@@ -167,7 +173,7 @@ impl App {
     /// Left/right on the highlighted row: step its value.
     fn adjust_selected(&mut self, right: bool) {
         match self.menu_row {
-            MenuRow::Mode => self.toggle_mode(),
+            MenuRow::Mode => self.cycle_mode(right),
             MenuRow::Value => self.adjust(right),
             MenuRow::Wordlist => self.cycle_word_list(right),
             MenuRow::Punctuation => self.toggle_punctuation(),
@@ -178,8 +184,10 @@ impl App {
     /// Enter on the highlighted row: edit it, or activate it.
     fn activate_selected(&mut self) {
         match self.menu_row {
-            MenuRow::Mode => self.toggle_mode(),
-            MenuRow::Value => self.editing = Some(String::new()),
+            MenuRow::Mode => self.cycle_mode(true),
+            // Zen has no value to edit.
+            MenuRow::Value if self.mode != Mode::Zen => self.editing = Some(String::new()),
+            MenuRow::Value => {}
             MenuRow::Wordlist => self.cycle_word_list(true),
             MenuRow::Punctuation => self.toggle_punctuation(),
             MenuRow::Numbers => self.toggle_numbers(),
@@ -206,6 +214,8 @@ impl App {
                 self.words_count = (value.min(MAX_WORDS as u64)) as usize;
                 self.mode = Mode::Words(self.words_count);
             }
+            // Zen has no value to set; the editor never opens for it.
+            Mode::Zen => return,
         }
         self.restart();
     }
@@ -223,19 +233,36 @@ impl App {
     }
 
     pub fn restart(&mut self) {
-        self.typing = Typing::new(self.word_lists.words(
-            Self::buffer_size(self.mode),
-            self.punctuation,
-            self.numbers,
-        ));
+        self.typing = if self.mode == Mode::Zen {
+            Typing::zen()
+        } else {
+            Typing::new(self.word_lists.words(
+                Self::buffer_size(self.mode),
+                self.punctuation,
+                self.numbers,
+            ))
+        };
     }
 
-    /// Switch between words and time mode, remembering each mode's value.
-    pub fn toggle_mode(&mut self) {
-        self.mode = match self.mode {
-            Mode::Words(_) => Mode::Time(Duration::from_secs(self.time_secs)),
-            Mode::Time(_) => Mode::Words(self.words_count),
+    /// Cycle through time, words, and zen, remembering each mode's value.
+    pub fn cycle_mode(&mut self, next: bool) {
+        let modes = [
+            Mode::Time(Duration::from_secs(self.time_secs)),
+            Mode::Words(self.words_count),
+            Mode::Zen,
+        ];
+        let index = match self.mode {
+            Mode::Time(_) => 0,
+            Mode::Words(_) => 1,
+            Mode::Zen => 2,
         };
+        let len = modes.len();
+        let selected = if next {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        self.mode = modes[selected];
         self.restart();
     }
 
@@ -254,6 +281,8 @@ impl App {
                 self.mode = Mode::Time(Duration::from_secs(next));
                 next != limit.as_secs()
             }
+            // Zen has no value to step.
+            Mode::Zen => false,
         };
         if changed {
             self.restart();
@@ -316,7 +345,14 @@ impl App {
 
         match key.code {
             KeyCode::Esc => self.toggle_menu(),
-            KeyCode::Tab => self.toggle_mode(),
+            KeyCode::Tab => self.cycle_mode(true),
+            // Like monkeytype, Enter ends a zen test (Shift+Enter works too
+            // where the terminal reports it); many terminals cannot tell
+            // them apart, so plain Enter finishes zen as well. Once the
+            // results are showing, Enter falls through to restart.
+            KeyCode::Enter if self.mode == Mode::Zen && !self.typing.finished() => {
+                self.typing.finish_now();
+            }
             KeyCode::Enter => self.restart(),
             KeyCode::Up => self.adjust(true),
             KeyCode::Down => self.adjust(false),
@@ -359,6 +395,10 @@ mod tests {
         let mut app = App::new(Mode::Words(25));
         assert_eq!(app.mode(), Mode::Words(25));
 
+        // Tab cycles time -> words -> zen -> time.
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Zen);
+
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
 
@@ -367,6 +407,13 @@ mod tests {
 
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Words(25));
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Zen);
+
+        // Values are remembered even after passing through zen.
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(60)));
     }
 
     #[test]
@@ -584,5 +631,56 @@ mod tests {
             elapsed < Duration::from_millis(120),
             "time spent in the menu was counted: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn tab_cycles_through_all_modes() {
+        let mut app = App::new(Mode::Zen);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Zen);
+    }
+
+    #[test]
+    fn menu_mode_row_cycles_both_ways() {
+        let mut app = App::new(Mode::Time(Duration::from_secs(30)));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Zen);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
+    }
+
+    #[test]
+    fn zen_finishes_on_enter_and_restarts_after() {
+        let mut app = App::new(Mode::Zen);
+        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('b'));
+        assert!(!app.typing().finished());
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.typing().finished());
+
+        press(&mut app, KeyCode::Enter); // results screen: restart
+        assert!(!app.typing().started());
+        assert_eq!(app.mode(), Mode::Zen);
+    }
+
+    #[test]
+    fn zen_value_row_has_no_value_to_change() {
+        let mut app = App::new(Mode::Zen);
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down); // value row
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Zen);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.menu_editing(), None);
     }
 }
