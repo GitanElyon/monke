@@ -10,7 +10,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 
 use crate::app::{DEFAULT_TIME, DEFAULT_WORDS};
-use crate::typing::Mode;
+use crate::typing::{Mode, QuoteLength};
 
 /// Bounds accepted on the command line, matching the values the settings
 /// menu's numeric editor allows.
@@ -63,6 +63,18 @@ enum Command {
     },
     /// Zen mode: type freely with no prompts or limits; Enter finishes
     Zen,
+    /// Quotes mode: type a quote of the chosen length
+    Quotes {
+        /// Quote length to type
+        #[arg(
+            short = 'l',
+            long = "length",
+            value_name = "LENGTH",
+            default_value = "medium",
+            value_parser = ["short", "medium", "long", "thicc", "all"]
+        )]
+        length: String,
+    },
 }
 
 impl Cli {
@@ -71,6 +83,9 @@ impl Cli {
             Some(Command::Time { seconds }) => Mode::Time(Duration::from_secs(seconds as u64)),
             Some(Command::Words { words }) => Mode::Words(words as usize),
             Some(Command::Zen) => Mode::Zen,
+            Some(Command::Quotes { length }) => {
+                Mode::Quotes(QuoteLength::from_name(&length).unwrap_or(QuoteLength::Medium))
+            }
             None => Mode::Time(Duration::from_secs(DEFAULT_TIME)),
         }
     }
@@ -155,7 +170,6 @@ mod tests {
         assert!(parse_args(&["words", "--words", "nope"]).is_err());
         // Future commands are not implemented yet.
         assert!(parse_args(&["coding"]).is_err());
-        assert!(parse_args(&["quotes"]).is_err());
         assert!(parse_args(&["freewrite"]).is_err());
         // The old flag styles are gone.
         assert!(parse_args(&["-m=w"]).is_err());
@@ -168,6 +182,27 @@ mod tests {
     #[test]
     fn zen_subcommand() {
         assert_eq!(parse_args(&["zen"]).unwrap(), Mode::Zen);
+    }
+
+    #[test]
+    fn quotes_subcommand() {
+        assert_eq!(
+            parse_args(&["quotes"]).unwrap(),
+            Mode::Quotes(QuoteLength::Medium)
+        );
+        assert_eq!(
+            parse_args(&["quotes", "--length", "short"]).unwrap(),
+            Mode::Quotes(QuoteLength::Short)
+        );
+        assert_eq!(
+            parse_args(&["quotes", "-l", "all"]).unwrap(),
+            Mode::Quotes(QuoteLength::All)
+        );
+        assert_eq!(
+            parse_args(&["quotes", "--length=thicc"]).unwrap(),
+            Mode::Quotes(QuoteLength::Thicc)
+        );
+        assert!(parse_args(&["quotes", "--length", "huge"]).is_err());
     }
 
     #[test]

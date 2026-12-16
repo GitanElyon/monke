@@ -42,6 +42,8 @@ monke time --seconds=60  # time mode, 60 seconds (-s also works)
 monke words              # words mode, 100 words
 monke words --words=25   # words mode, 25 words (-w also works)
 monke zen                # free typing, no prompts or limits
+monke quotes             # type a quote (medium length by default)
+monke quotes -l short    # short quote (--length=medium|long|thicc|all)
 monke --version          # print the version
 ```
 

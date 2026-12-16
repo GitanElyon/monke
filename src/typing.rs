@@ -12,6 +12,83 @@ pub enum Mode {
     Words(usize),
     /// Free typing: no target text or limit, ends only on request.
     Zen,
+    /// Type a quote of the chosen length.
+    Quotes(QuoteLength),
+}
+
+impl Mode {
+    /// The mode's display name, e.g. for the pre-start status indicator.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Time(_) => "time",
+            Mode::Words(_) => "words",
+            Mode::Zen => "zen",
+            Mode::Quotes(_) => "quotes",
+        }
+    }
+}
+
+/// How long a quote to type, matching monkeytype's quote length groups
+/// (character counts from its quotes file).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuoteLength {
+    Short,
+    Medium,
+    Long,
+    Thicc,
+    All,
+}
+
+impl QuoteLength {
+    pub const ALL: [QuoteLength; 5] = [
+        QuoteLength::Short,
+        QuoteLength::Medium,
+        QuoteLength::Long,
+        QuoteLength::Thicc,
+        QuoteLength::All,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QuoteLength::Short => "short",
+            QuoteLength::Medium => "medium",
+            QuoteLength::Long => "long",
+            QuoteLength::Thicc => "thicc",
+            QuoteLength::All => "all",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<QuoteLength> {
+        QuoteLength::ALL
+            .into_iter()
+            .find(|length| length.as_str() == name.to_ascii_lowercase())
+    }
+
+    /// Inclusive character-count range of quotes in this group.
+    pub fn range(self) -> (usize, usize) {
+        match self {
+            QuoteLength::Short => (0, 100),
+            QuoteLength::Medium => (101, 300),
+            QuoteLength::Long => (301, 600),
+            QuoteLength::Thicc => (601, usize::MAX),
+            QuoteLength::All => (0, usize::MAX),
+        }
+    }
+
+    /// The next (`true`) or previous length, wrapping around.
+    pub fn step(self, next: bool) -> QuoteLength {
+        let index = QuoteLength::ALL
+            .iter()
+            .position(|&l| l == self)
+            .unwrap_or(1);
+        let len = QuoteLength::ALL.len();
+        let selected = if next {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        QuoteLength::ALL[selected]
+    }
 }
 
 /// A snapshot of the test's performance numbers.

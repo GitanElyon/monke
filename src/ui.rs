@@ -134,15 +134,28 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             let position = (typing.current() + 1).min(total);
             format!("{}s · {position}/{total}", typing.elapsed().as_secs())
         }
+        Mode::Quotes(_) => {
+            let total = typing.words().len();
+            let position = (typing.current() + 1).min(total);
+            format!("{}s · {position}/{total}", typing.elapsed().as_secs())
+        }
         // Zen counts up with no limit.
         Mode::Zen => format!("{}s", typing.elapsed().as_secs()),
     };
 
-    let line = Line::from(Span::styled(
+    let mut spans = vec![Span::styled(
         text,
         Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-    ));
-    frame.render_widget(Paragraph::new(line), area);
+    )];
+    // Before the first keystroke, discreetly name the mode next to the
+    // counter; once typing starts it disappears.
+    if !typing.started() {
+        spans.push(Span::styled(
+            format!(" · {}", app.mode().name()),
+            Style::default().fg(DIM),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn render_line(line: &[(usize, usize)], typing: &Typing, width: usize) -> Line<'static> {
@@ -391,6 +404,7 @@ fn menu_rows(app: &App) -> Vec<MenuRowData> {
         Mode::Time(limit) => ("time", "time", format!("{}s", limit.as_secs())),
         Mode::Words(count) => ("words", "words", count.to_string()),
         Mode::Zen => ("zen", "value", "—".to_string()),
+        Mode::Quotes(length) => ("quotes", "length", length.as_str().to_string()),
     };
     let on_off = |enabled: bool| if enabled { "on" } else { "off" }.to_string();
     vec![
@@ -454,6 +468,21 @@ mod tests {
         assert!(
             text.contains(app.typing().words()[0].as_str()),
             "first word missing"
+        );
+    }
+
+    #[test]
+    fn mode_indicator_shows_until_typing_starts() {
+        let mut app = App::new(Mode::Zen);
+        assert!(screen_text(&app).contains("· zen"), "indicator missing");
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('a'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(
+            !screen_text(&app).contains("· zen"),
+            "indicator should disappear once typing starts"
         );
     }
 

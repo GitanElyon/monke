@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::typing::{Mode, Typing};
-use crate::words::WordLists;
+use crate::typing::{Mode, QuoteLength, Typing};
+use crate::words::{QuoteBook, WordLists};
 
 pub const DEFAULT_WORDS: usize = 100;
 pub const DEFAULT_TIME: u64 = 30;
@@ -65,6 +65,10 @@ pub struct App {
     typing: Typing,
     /// All word lists; `word_lists` selects the active one.
     word_lists: WordLists,
+    /// The quote collection quotes mode picks from.
+    quote_book: QuoteBook,
+    /// Remembered quote length, kept while another mode is active.
+    quote_length: QuoteLength,
     punctuation: bool,
     numbers: bool,
     menu_open: bool,
@@ -79,23 +83,23 @@ pub struct App {
 
 impl App {
     pub fn new(mode: Mode) -> Self {
-        let (words_count, time_secs) = match mode {
-            Mode::Words(count) => (count, DEFAULT_TIME),
-            Mode::Time(limit) => (DEFAULT_WORDS, limit.as_secs()),
-            Mode::Zen => (DEFAULT_WORDS, DEFAULT_TIME),
+        let (words_count, time_secs, quote_length) = match mode {
+            Mode::Words(count) => (count, DEFAULT_TIME, QuoteLength::Medium),
+            Mode::Time(limit) => (DEFAULT_WORDS, limit.as_secs(), QuoteLength::Medium),
+            Mode::Zen => (DEFAULT_WORDS, DEFAULT_TIME, QuoteLength::Medium),
+            Mode::Quotes(length) => (DEFAULT_WORDS, DEFAULT_TIME, length),
         };
         let word_lists = WordLists::new();
-        let typing = if mode == Mode::Zen {
-            Typing::zen()
-        } else {
-            Typing::new(word_lists.words(Self::buffer_size(mode), false, false))
-        };
+        let quote_book = QuoteBook::new();
+        let typing = Self::fresh_typing(mode, &word_lists, &quote_book, false, false);
         Self {
             mode,
             words_count,
             time_secs,
             typing,
             word_lists,
+            quote_book,
+            quote_length,
             punctuation: false,
             numbers: false,
             menu_open: false,
@@ -110,7 +114,30 @@ impl App {
         match mode {
             Mode::Time(_) => TIME_MODE_BUFFER,
             Mode::Words(count) => count,
-            Mode::Zen => 0,
+            Mode::Zen | Mode::Quotes(_) => 0,
+        }
+    }
+
+    /// Build a fresh test for `mode`. Quotes pick a new random quote and
+    /// are typed verbatim, so the punctuation/numbers transforms don't
+    /// apply to them.
+    fn fresh_typing(
+        mode: Mode,
+        word_lists: &WordLists,
+        quote_book: &QuoteBook,
+        punctuation: bool,
+        numbers: bool,
+    ) -> Typing {
+        match mode {
+            Mode::Zen => Typing::zen(),
+            Mode::Quotes(length) => Typing::new(
+                quote_book
+                    .pick(length)
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect(),
+            ),
+            _ => Typing::new(word_lists.words(Self::buffer_size(mode), punctuation, numbers)),
         }
     }
 
@@ -185,8 +212,10 @@ impl App {
     fn activate_selected(&mut self) {
         match self.menu_row {
             MenuRow::Mode => self.cycle_mode(true),
-            // Zen has no value to edit.
-            MenuRow::Value if self.mode != Mode::Zen => self.editing = Some(String::new()),
+            // Time/words take a typed value; zen and quotes do not.
+            MenuRow::Value if matches!(self.mode, Mode::Time(_) | Mode::Words(_)) => {
+                self.editing = Some(String::new())
+            }
             MenuRow::Value => {}
             MenuRow::Wordlist => self.cycle_word_list(true),
             MenuRow::Punctuation => self.toggle_punctuation(),
@@ -214,8 +243,8 @@ impl App {
                 self.words_count = (value.min(MAX_WORDS as u64)) as usize;
                 self.mode = Mode::Words(self.words_count);
             }
-            // Zen has no value to set; the editor never opens for it.
-            Mode::Zen => return,
+            // Zen and quotes have no numeric value to set.
+            Mode::Zen | Mode::Quotes(_) => return,
         }
         self.restart();
     }
@@ -233,28 +262,29 @@ impl App {
     }
 
     pub fn restart(&mut self) {
-        self.typing = if self.mode == Mode::Zen {
-            Typing::zen()
-        } else {
-            Typing::new(self.word_lists.words(
-                Self::buffer_size(self.mode),
-                self.punctuation,
-                self.numbers,
-            ))
-        };
+        self.typing = Self::fresh_typing(
+            self.mode,
+            &self.word_lists,
+            &self.quote_book,
+            self.punctuation,
+            self.numbers,
+        );
     }
 
-    /// Cycle through time, words, and zen, remembering each mode's value.
+    /// Cycle through time, words, zen, and quotes, remembering each
+    /// mode's value.
     pub fn cycle_mode(&mut self, next: bool) {
         let modes = [
             Mode::Time(Duration::from_secs(self.time_secs)),
             Mode::Words(self.words_count),
             Mode::Zen,
+            Mode::Quotes(self.quote_length),
         ];
         let index = match self.mode {
             Mode::Time(_) => 0,
             Mode::Words(_) => 1,
             Mode::Zen => 2,
+            Mode::Quotes(_) => 3,
         };
         let len = modes.len();
         let selected = if next {
@@ -283,6 +313,12 @@ impl App {
             }
             // Zen has no value to step.
             Mode::Zen => false,
+            Mode::Quotes(length) => {
+                let next = length.step(up);
+                self.quote_length = next;
+                self.mode = Mode::Quotes(next);
+                next != length
+            }
         };
         if changed {
             self.restart();
@@ -395,9 +431,12 @@ mod tests {
         let mut app = App::new(Mode::Words(25));
         assert_eq!(app.mode(), Mode::Words(25));
 
-        // Tab cycles time -> words -> zen -> time.
+        // Tab cycles time -> words -> zen -> quotes -> time.
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Zen);
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Medium));
 
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
@@ -409,9 +448,7 @@ mod tests {
         assert_eq!(app.mode(), Mode::Words(25));
 
         press(&mut app, KeyCode::Tab);
-        assert_eq!(app.mode(), Mode::Zen);
-
-        // Values are remembered even after passing through zen.
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(60)));
     }
@@ -637,6 +674,8 @@ mod tests {
     fn tab_cycles_through_all_modes() {
         let mut app = App::new(Mode::Zen);
         press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Medium));
+        press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
@@ -680,6 +719,32 @@ mod tests {
         press(&mut app, KeyCode::Down); // value row
         press(&mut app, KeyCode::Right);
         assert_eq!(app.mode(), Mode::Zen);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.menu_editing(), None);
+    }
+
+    #[test]
+    fn quotes_starts_with_a_quote_of_the_chosen_length() {
+        let app = App::new(Mode::Quotes(QuoteLength::Medium));
+        let text = app.typing().words().join(" ");
+        let len = text.chars().count();
+        assert!(
+            (101..=300).contains(&len),
+            "quote was {len} chars: {text:?}"
+        );
+    }
+
+    #[test]
+    fn menu_value_row_cycles_quote_length() {
+        let mut app = App::new(Mode::Quotes(QuoteLength::Medium));
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down); // value (length) row
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Long));
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Medium));
+        // Length is stepped, not typed.
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.menu_editing(), None);
     }
