@@ -79,13 +79,31 @@ impl WordLists {
     /// Generate `count` test words, applying monkeytype's punctuation and
     /// numbers transforms when enabled.
     pub fn words(&self, count: usize, punctuation: bool, numbers: bool) -> Vec<String> {
-        let mut generated = Vec::with_capacity(count);
-        let mut previous: Option<String> = None;
+        self.words_continuing(count, punctuation, numbers, None, 0, count)
+    }
 
-        for index in 0..count {
+    /// Generate `count` more words as a continuation of an existing stream.
+    /// `previous` is the last generated word and `start_index` its index, so
+    /// punctuation behaves across chunk boundaries exactly as it would in
+    /// one long generation. Pass `usize::MAX` as `max_index` for an endless
+    /// stream (no forced sentence ending).
+    pub fn words_continuing(
+        &self,
+        count: usize,
+        punctuation: bool,
+        numbers: bool,
+        previous: Option<&str>,
+        start_index: usize,
+        max_index: usize,
+    ) -> Vec<String> {
+        let mut generated = Vec::with_capacity(count);
+        let mut previous: Option<String> = previous.map(str::to_string);
+
+        for offset in 0..count {
+            let index = start_index + offset;
             let raw = self.word();
             let mut word = if punctuation {
-                punctuate_word(previous.as_deref(), raw, index, count)
+                punctuate_word(previous.as_deref(), raw, index, max_index)
             } else {
                 // Like monkeytype, words are lowercased without punctuation.
                 raw.to_lowercase()
@@ -526,6 +544,20 @@ mod tests {
                 .iter()
                 .all(|word| !word.chars().any(|c| c.is_ascii_digit()))
         );
+    }
+
+    #[test]
+    fn continuing_generation_respects_the_previous_word() {
+        let lists = WordLists::new();
+        // After a sentence-ending word the continuation is capitalized,
+        // just as if the stream had been generated in one pass.
+        for _ in 0..20 {
+            let word = lists.words_continuing(1, true, false, Some("done."), 5, usize::MAX);
+            assert!(
+                word[0].chars().next().is_some_and(char::is_uppercase),
+                "expected a capitalized continuation, got {word:?}"
+            );
+        }
     }
 
     #[test]

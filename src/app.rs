@@ -17,6 +17,12 @@ const WORD_PRESETS: [usize; 6] = [10, 25, 50, 100, 200, 500];
 /// Enough words to outlast any time-mode test.
 const TIME_MODE_BUFFER: usize = 1_000;
 
+/// Words generated up front for infinite mode, and how many unseen words
+/// are kept buffered ahead of the typist before more are generated.
+const INFINITE_BUFFER: usize = 512;
+const INFINITE_AHEAD: usize = 256;
+const INFINITE_CHUNK: usize = 128;
+
 /// Largest values accepted through the menu's numeric editor.
 const MAX_TIME_SECS: u64 = 86_400;
 const MAX_WORDS: usize = 10_000;
@@ -88,6 +94,7 @@ impl App {
             Mode::Time(limit) => (DEFAULT_WORDS, limit.as_secs(), QuoteLength::Medium),
             Mode::Zen => (DEFAULT_WORDS, DEFAULT_TIME, QuoteLength::Medium),
             Mode::Quotes(length) => (DEFAULT_WORDS, DEFAULT_TIME, length),
+            Mode::Infinite => (DEFAULT_WORDS, DEFAULT_TIME, QuoteLength::Medium),
         };
         let word_lists = WordLists::new();
         let quote_book = QuoteBook::new();
@@ -115,6 +122,7 @@ impl App {
             Mode::Time(_) => TIME_MODE_BUFFER,
             Mode::Words(count) => count,
             Mode::Zen | Mode::Quotes(_) => 0,
+            Mode::Infinite => INFINITE_BUFFER,
         }
     }
 
@@ -137,6 +145,14 @@ impl App {
                     .map(str::to_string)
                     .collect(),
             ),
+            Mode::Infinite => Typing::infinite(word_lists.words_continuing(
+                INFINITE_BUFFER,
+                punctuation,
+                numbers,
+                None,
+                0,
+                usize::MAX,
+            )),
             _ => Typing::new(word_lists.words(Self::buffer_size(mode), punctuation, numbers)),
         }
     }
@@ -212,7 +228,7 @@ impl App {
     fn activate_selected(&mut self) {
         match self.menu_row {
             MenuRow::Mode => self.cycle_mode(true),
-            // Time/words take a typed value; zen and quotes do not.
+            // Time/words take a typed value; the other modes do not.
             MenuRow::Value if matches!(self.mode, Mode::Time(_) | Mode::Words(_)) => {
                 self.editing = Some(String::new())
             }
@@ -243,8 +259,8 @@ impl App {
                 self.words_count = (value.min(MAX_WORDS as u64)) as usize;
                 self.mode = Mode::Words(self.words_count);
             }
-            // Zen and quotes have no numeric value to set.
-            Mode::Zen | Mode::Quotes(_) => return,
+            // The other modes have no numeric value to set.
+            Mode::Zen | Mode::Quotes(_) | Mode::Infinite => return,
         }
         self.restart();
     }
@@ -261,6 +277,27 @@ impl App {
         }
     }
 
+    /// Generate more words for infinite mode whenever the typist gets
+    /// within `INFINITE_AHEAD` words of the end of the buffer.
+    fn ensure_infinite_buffer(&mut self) {
+        if !self.typing.is_infinite() || self.typing.finished() {
+            return;
+        }
+        while self.typing.words().len() < self.typing.current() + INFINITE_AHEAD {
+            let start = self.typing.words().len();
+            let previous = self.typing.words().last().cloned();
+            let chunk = self.word_lists.words_continuing(
+                INFINITE_CHUNK,
+                self.punctuation,
+                self.numbers,
+                previous.as_deref(),
+                start,
+                usize::MAX,
+            );
+            self.typing.push_words(chunk);
+        }
+    }
+
     pub fn restart(&mut self) {
         self.typing = Self::fresh_typing(
             self.mode,
@@ -271,20 +308,22 @@ impl App {
         );
     }
 
-    /// Cycle through time, words, zen, and quotes, remembering each
-    /// mode's value.
+    /// Cycle through time, words, zen, quotes, and infinite, remembering
+    /// each mode's value.
     pub fn cycle_mode(&mut self, next: bool) {
         let modes = [
             Mode::Time(Duration::from_secs(self.time_secs)),
             Mode::Words(self.words_count),
             Mode::Zen,
             Mode::Quotes(self.quote_length),
+            Mode::Infinite,
         ];
         let index = match self.mode {
             Mode::Time(_) => 0,
             Mode::Words(_) => 1,
             Mode::Zen => 2,
             Mode::Quotes(_) => 3,
+            Mode::Infinite => 4,
         };
         let len = modes.len();
         let selected = if next {
@@ -311,8 +350,8 @@ impl App {
                 self.mode = Mode::Time(Duration::from_secs(next));
                 next != limit.as_secs()
             }
-            // Zen has no value to step.
-            Mode::Zen => false,
+            // Zen and infinite have no value to step.
+            Mode::Zen | Mode::Infinite => false,
             Mode::Quotes(length) => {
                 let next = length.step(up);
                 self.quote_length = next;
@@ -327,6 +366,7 @@ impl App {
 
     /// Advance timers. Call once per event-loop iteration.
     pub fn tick(&mut self) {
+        self.ensure_infinite_buffer();
         if self.menu_open {
             return;
         }
@@ -341,6 +381,8 @@ impl App {
             }
             return;
         }
+
+        self.ensure_infinite_buffer();
 
         if self.menu_open {
             if self.editing.is_some() {
@@ -384,9 +426,11 @@ impl App {
             KeyCode::Tab => self.cycle_mode(true),
             // Like monkeytype, Enter ends a zen test (Shift+Enter works too
             // where the terminal reports it); many terminals cannot tell
-            // them apart, so plain Enter finishes zen as well. Once the
-            // results are showing, Enter falls through to restart.
-            KeyCode::Enter if self.mode == Mode::Zen && !self.typing.finished() => {
+            // them apart, so plain Enter finishes zen and infinite as well.
+            // Once the results are showing, Enter falls through to restart.
+            KeyCode::Enter
+                if matches!(self.mode, Mode::Zen | Mode::Infinite) && !self.typing.finished() =>
+            {
                 self.typing.finish_now();
             }
             KeyCode::Enter => self.restart(),
@@ -431,12 +475,15 @@ mod tests {
         let mut app = App::new(Mode::Words(25));
         assert_eq!(app.mode(), Mode::Words(25));
 
-        // Tab cycles time -> words -> zen -> quotes -> time.
+        // Tab cycles time -> words -> zen -> quotes -> infinite -> time.
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Zen);
 
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Medium));
+
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Infinite);
 
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
@@ -447,6 +494,7 @@ mod tests {
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Words(25));
 
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
@@ -676,6 +724,8 @@ mod tests {
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Medium));
         press(&mut app, KeyCode::Tab);
+        assert_eq!(app.mode(), Mode::Infinite);
+        press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Time(Duration::from_secs(30)));
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
@@ -692,8 +742,12 @@ mod tests {
         assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
         press(&mut app, KeyCode::Right);
         assert_eq!(app.mode(), Mode::Zen);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Medium));
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Infinite);
         press(&mut app, KeyCode::Left);
-        assert_eq!(app.mode(), Mode::Words(DEFAULT_WORDS));
+        assert_eq!(app.mode(), Mode::Quotes(QuoteLength::Medium));
     }
 
     #[test]
@@ -719,6 +773,54 @@ mod tests {
         press(&mut app, KeyCode::Down); // value row
         press(&mut app, KeyCode::Right);
         assert_eq!(app.mode(), Mode::Zen);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.menu_editing(), None);
+    }
+
+    #[test]
+    fn infinite_finishes_on_enter_and_restarts_after() {
+        let mut app = App::new(Mode::Infinite);
+        let first = app.typing().words()[0].clone();
+        for c in first.chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert!(!app.typing().finished());
+
+        press(&mut app, KeyCode::Enter);
+        assert!(app.typing().finished());
+
+        press(&mut app, KeyCode::Enter); // results screen: restart
+        assert!(!app.typing().started());
+        assert_eq!(app.mode(), Mode::Infinite);
+    }
+
+    #[test]
+    fn infinite_generates_more_words_as_you_type() {
+        let mut app = App::new(Mode::Infinite);
+        assert!(app.typing().is_infinite());
+
+        // Type well past the initial buffer; more words must keep coming.
+        for _ in 0..600 {
+            let word = app.typing().words()[app.typing().current()].clone();
+            for c in word.chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            press(&mut app, KeyCode::Char(' '));
+        }
+
+        assert_eq!(app.typing().current(), 600);
+        assert!(app.typing().words().len() > app.typing().current());
+        assert!(!app.typing().finished());
+    }
+
+    #[test]
+    fn infinite_value_row_has_no_value_to_change() {
+        let mut app = App::new(Mode::Infinite);
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Down); // value row
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.mode(), Mode::Infinite);
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.menu_editing(), None);
     }

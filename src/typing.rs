@@ -14,6 +14,8 @@ pub enum Mode {
     Zen,
     /// Type a quote of the chosen length.
     Quotes(QuoteLength),
+    /// Type an endless stream of words; ends only on request.
+    Infinite,
 }
 
 impl Mode {
@@ -24,6 +26,7 @@ impl Mode {
             Mode::Words(_) => "words",
             Mode::Zen => "zen",
             Mode::Quotes(_) => "quotes",
+            Mode::Infinite => "infinite",
         }
     }
 }
@@ -120,6 +123,9 @@ pub struct Typing {
     /// Zen mode: the target text is whatever has been typed, so it grows
     /// alongside `typed` and every keystroke is correct.
     zen: bool,
+    /// Infinite mode: more words can be appended as the typist advances,
+    /// and reaching the current end of the buffer never finishes the test.
+    infinite: bool,
 }
 
 impl Typing {
@@ -135,7 +141,16 @@ impl Typing {
             keystrokes: 0,
             correct_keystrokes: 0,
             zen: false,
+            infinite: false,
         }
+    }
+
+    /// An infinite test starting from the given words. More can be appended
+    /// with [`Typing::push_words`] as the typist advances.
+    pub fn infinite(words: Vec<String>) -> Self {
+        let mut typing = Self::new(words);
+        typing.infinite = true;
+        typing
     }
 
     /// A zen test: one empty word that grows with the typing.
@@ -149,11 +164,26 @@ impl Typing {
             keystrokes: 0,
             correct_keystrokes: 0,
             zen: true,
+            infinite: false,
         }
     }
 
     pub fn words(&self) -> &[String] {
         &self.words
+    }
+
+    /// Whether this is an infinite test whose word stream can grow.
+    pub fn is_infinite(&self) -> bool {
+        self.infinite
+    }
+
+    /// Append more target words to an infinite test.
+    pub fn push_words(&mut self, words: impl IntoIterator<Item = String>) {
+        debug_assert!(self.infinite, "only infinite tests grow their words");
+        for word in words {
+            self.words.push(word);
+            self.typed.push(Vec::new());
+        }
     }
 
     /// What the typist has entered for the word at `index`.
@@ -200,7 +230,7 @@ impl Typing {
         self.finished_at.get_or_insert_with(Instant::now);
     }
 
-    /// End the test now (zen mode finishes only on request).
+    /// End the test now (zen and infinite finish only on request).
     pub fn finish_now(&mut self) {
         if self.started() {
             self.finish();
@@ -249,8 +279,10 @@ impl Typing {
             self.correct_keystrokes += 1;
         }
 
-        // In words mode the last word ends the test.
-        if self.current + 1 == self.words.len()
+        // In words mode the last word ends the test. Infinite mode has no
+        // last word: the buffer is replenished ahead of the typist.
+        if !self.infinite
+            && self.current + 1 == self.words.len()
             && self.typed[self.current].len() >= self.words[self.current].chars().count()
         {
             self.finish();
@@ -514,5 +546,29 @@ mod tests {
         assert!(!typing.finished());
         typing.finish_now();
         assert!(typing.finished());
+    }
+
+    #[test]
+    fn infinite_does_not_finish_at_the_buffer_end() {
+        let mut typing = Typing::infinite(vec!["ab".into()]);
+        assert!(typing.is_infinite());
+        for c in "ab".chars() {
+            typing.type_char(c);
+        }
+        // Reaching the end of the available words does not end the test.
+        assert!(!typing.finished());
+
+        typing.push_words(["cd".to_string()]);
+        typing.space();
+        assert_eq!(typing.current(), 1);
+        for c in "cd".chars() {
+            typing.type_char(c);
+        }
+        assert!(!typing.finished());
+
+        typing.finish_now();
+        assert!(typing.finished());
+        assert_eq!(typing.stats().correct_chars, 5); // "ab" + space + "cd"
+        assert_eq!(typing.stats().incorrect_chars, 0);
     }
 }

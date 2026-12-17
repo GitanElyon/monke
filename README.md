@@ -44,6 +44,7 @@ monke words --words=25   # words mode, 25 words (-w also works)
 monke zen                # free typing, no prompts or limits
 monke quotes             # type a quote (medium length by default)
 monke quotes -l short    # short quote (--length=medium|long|thicc|all)
+monke infinite           # endless words; Enter finishes
 monke --version          # print the version
 ```
 
@@ -61,7 +62,7 @@ adjusted in the menu (`Esc`).
 | `Esc`       | Open/close the menu                |
 | `↑`/`↓`     | Select a row (while the menu is open) |
 | `←`/`→`     | Change the selected row (while the menu is open) |
-| `Enter`     | Restart with new words; finish a zen test; in the menu, edit/activate the selected row |
+| `Enter`     | Restart with new words; finish a zen or infinite test; in the menu, edit/activate the selected row |
 | `Ctrl+C`    | Quit                               |
 
 ## Disclaimer

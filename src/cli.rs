@@ -2,8 +2,8 @@
 //!
 //! With no command, the default is time mode. Each command's value is a
 //! flag (`monke time --seconds 60`, `monke words --words 25`) rather than a
-//! bare positional, and more commands (coding, quotes, freewrite) can be
-//! added later without disturbing the existing ones.
+//! bare positional, and more commands (coding, freewrite) can be added
+//! later without disturbing the existing ones.
 
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ Keys:
              Left/Right change it, Enter edits or activates it
   Tab        Toggle between words and time mode
   Up/Down    Increase/decrease the word count or time
-  Enter      Restart with new words; finish a zen test
+  Enter      Restart with new words; finish a zen or infinite test
   Ctrl+C     Quit";
 
 #[derive(Parser, Debug)]
@@ -75,6 +75,8 @@ enum Command {
         )]
         length: String,
     },
+    /// Infinite mode: an endless stream of words; Enter finishes
+    Infinite,
 }
 
 impl Cli {
@@ -86,6 +88,7 @@ impl Cli {
             Some(Command::Quotes { length }) => {
                 Mode::Quotes(QuoteLength::from_name(&length).unwrap_or(QuoteLength::Medium))
             }
+            Some(Command::Infinite) => Mode::Infinite,
             None => Mode::Time(Duration::from_secs(DEFAULT_TIME)),
         }
     }
@@ -203,6 +206,12 @@ mod tests {
             Mode::Quotes(QuoteLength::Thicc)
         );
         assert!(parse_args(&["quotes", "--length", "huge"]).is_err());
+    }
+
+    #[test]
+    fn infinite_subcommand() {
+        assert_eq!(parse_args(&["infinite"]).unwrap(), Mode::Infinite);
+        assert!(parse_args(&["infinite", "--bogus"]).is_err());
     }
 
     #[test]

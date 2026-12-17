@@ -139,8 +139,8 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             let position = (typing.current() + 1).min(total);
             format!("{}s · {position}/{total}", typing.elapsed().as_secs())
         }
-        // Zen counts up with no limit.
-        Mode::Zen => format!("{}s", typing.elapsed().as_secs()),
+        // Zen and infinite count up with no limit.
+        Mode::Zen | Mode::Infinite => format!("{}s", typing.elapsed().as_secs()),
     };
 
     let mut spans = vec![Span::styled(
@@ -405,6 +405,7 @@ fn menu_rows(app: &App) -> Vec<MenuRowData> {
         Mode::Words(count) => ("words", "words", count.to_string()),
         Mode::Zen => ("zen", "value", "—".to_string()),
         Mode::Quotes(length) => ("quotes", "length", length.as_str().to_string()),
+        Mode::Infinite => ("infinite", "value", "—".to_string()),
     };
     let on_off = |enabled: bool| if enabled { "on" } else { "off" }.to_string();
     vec![
