@@ -120,6 +120,9 @@ pub struct Typing {
     finished_at: Option<Instant>,
     keystrokes: u64,
     correct_keystrokes: u64,
+    /// When each counted keystroke happened and whether it was correct,
+    /// used to build the per-second results graph.
+    keystroke_log: Vec<(Duration, bool)>,
     /// Zen mode: the target text is whatever has been typed, so it grows
     /// alongside `typed` and every keystroke is correct.
     zen: bool,
@@ -140,6 +143,7 @@ impl Typing {
             finished_at: None,
             keystrokes: 0,
             correct_keystrokes: 0,
+            keystroke_log: Vec::new(),
             zen: false,
             infinite: false,
         }
@@ -163,6 +167,7 @@ impl Typing {
             finished_at: None,
             keystrokes: 0,
             correct_keystrokes: 0,
+            keystroke_log: Vec::new(),
             zen: true,
             infinite: false,
         }
@@ -230,6 +235,11 @@ impl Typing {
         self.finished_at.get_or_insert_with(Instant::now);
     }
 
+    fn log_keystroke(&mut self, correct: bool) {
+        let at = self.elapsed();
+        self.keystroke_log.push((at, correct));
+    }
+
     /// End the test now (zen and infinite finish only on request).
     pub fn finish_now(&mut self) {
         if self.started() {
@@ -260,6 +270,7 @@ impl Typing {
             self.words[self.current].push(c);
             self.keystrokes += 1;
             self.correct_keystrokes += 1;
+            self.log_keystroke(true);
             return;
         }
 
@@ -275,9 +286,11 @@ impl Typing {
         self.start();
         self.typed[self.current].push(c);
         self.keystrokes += 1;
-        if expected == Some(c) {
+        let correct = expected == Some(c);
+        if correct {
             self.correct_keystrokes += 1;
         }
+        self.log_keystroke(correct);
 
         // In words mode the last word ends the test. Infinite mode has no
         // last word: the buffer is replenished ahead of the typist.
@@ -297,9 +310,11 @@ impl Typing {
 
         self.start();
         self.keystrokes += 1;
-        if self.word_correct(self.current) {
+        let correct = self.word_correct(self.current);
+        if correct {
             self.correct_keystrokes += 1;
         }
+        self.log_keystroke(correct);
 
         if self.zen {
             // Start a fresh word for whatever comes next.
@@ -335,6 +350,29 @@ impl Typing {
         let word = &self.words[index];
         let typed = &self.typed[index];
         typed.len() == word.chars().count() && typed.iter().zip(word.chars()).all(|(a, b)| *a == b)
+    }
+
+    /// Net words per minute for each second of the test, used by the
+    /// results graph. Seconds without a correct keystroke count as zero.
+    pub fn wpm_history(&self) -> Vec<f64> {
+        if self.keystroke_log.is_empty() {
+            return Vec::new();
+        }
+        let seconds = (self.elapsed().as_secs() as usize).max(1);
+        let mut buckets = vec![0usize; seconds];
+        for &(at, correct) in &self.keystroke_log {
+            if !correct {
+                continue;
+            }
+            let index = (at.as_secs() as usize).min(seconds - 1);
+            buckets[index] += 1;
+        }
+        // A correct character is one fifth of a word, so per second it is
+        // worth 60 / 5 = 12 words per minute.
+        buckets
+            .into_iter()
+            .map(|count| count as f64 * 12.0)
+            .collect()
     }
 
     pub fn stats(&self) -> Stats {
@@ -546,6 +584,28 @@ mod tests {
         assert!(!typing.finished());
         typing.finish_now();
         assert!(typing.finished());
+    }
+
+    #[test]
+    fn wpm_history_is_empty_before_typing() {
+        let typing = Typing::new(vec!["hello".into()]);
+        assert!(typing.wpm_history().is_empty());
+    }
+
+    #[test]
+    fn wpm_history_counts_correct_keystrokes_per_second() {
+        let mut typing = Typing::new(vec!["hello".into(), "world".into()]);
+        type_text(&mut typing, "hello world");
+        // 11 correct keystrokes in the first second: 11 / 5 * 60 = 132 wpm.
+        assert_eq!(typing.wpm_history(), vec![132.0]);
+    }
+
+    #[test]
+    fn wpm_history_excludes_incorrect_keystrokes() {
+        let mut typing = Typing::new(vec!["hello".into(), "world".into()]);
+        type_text(&mut typing, "hexlo world");
+        // "h e _ l o" + wrong space (4 correct), then "world" (5) = 9.
+        assert_eq!(typing.wpm_history(), vec![108.0]);
     }
 
     #[test]

@@ -84,6 +84,8 @@ pub struct App {
     editing: Option<String>,
     /// When the menu was opened mid-test, so the clock can be paused.
     menu_paused_at: Option<Instant>,
+    /// Whether the results screen is showing the WPM graph.
+    graph_open: bool,
     pub quit: bool,
 }
 
@@ -113,6 +115,7 @@ impl App {
             menu_row: MenuRow::Mode,
             editing: None,
             menu_paused_at: None,
+            graph_open: false,
             quit: false,
         }
     }
@@ -167,6 +170,11 @@ impl App {
 
     pub fn menu_open(&self) -> bool {
         self.menu_open
+    }
+
+    /// Whether the results screen is showing the WPM graph.
+    pub fn graph_open(&self) -> bool {
+        self.graph_open
     }
 
     /// Name of the active word list, e.g. `"english_1k"`.
@@ -299,6 +307,7 @@ impl App {
     }
 
     pub fn restart(&mut self) {
+        self.graph_open = false;
         self.typing = Self::fresh_typing(
             self.mode,
             &self.word_lists,
@@ -434,6 +443,10 @@ impl App {
                 self.typing.finish_now();
             }
             KeyCode::Enter => self.restart(),
+            // Only after a run is finished does G toggle the results graph.
+            KeyCode::Char('g' | 'G') if self.typing.finished() => {
+                self.graph_open = !self.graph_open;
+            }
             KeyCode::Up => self.adjust(true),
             KeyCode::Down => self.adjust(false),
             KeyCode::Backspace => self.typing.backspace(),
@@ -834,6 +847,29 @@ mod tests {
             (101..=300).contains(&len),
             "quote was {len} chars: {text:?}"
         );
+    }
+
+    #[test]
+    fn g_toggles_the_graph_only_after_finishing() {
+        let mut app = App::new(Mode::Zen);
+        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('g'));
+        assert!(!app.graph_open());
+        assert!(app.typing().words()[0].contains('g'));
+
+        press(&mut app, KeyCode::Enter); // finish the zen run
+        assert!(app.typing().finished());
+        assert!(!app.graph_open()); // hidden by default
+
+        press(&mut app, KeyCode::Char('g'));
+        assert!(app.graph_open());
+        press(&mut app, KeyCode::Char('G'));
+        assert!(!app.graph_open());
+
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Enter); // restart hides it again
+        assert!(!app.typing().finished());
+        assert!(!app.graph_open());
     }
 
     #[test]

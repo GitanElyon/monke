@@ -4,8 +4,9 @@ use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
+    symbols::Marker,
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Axis, Block, Chart, Clear, Dataset, GraphType, Paragraph},
 };
 
 use crate::app::{App, MenuRow};
@@ -240,11 +241,42 @@ fn spans_from_cells(cells: Vec<(char, Style)>) -> Vec<Span<'static>> {
     spans
 }
 
+/// Round a maximum WPM up to a clean y-axis ceiling.
+fn nice_max(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 10.0;
+    }
+    let step = if value <= 100.0 {
+        10.0
+    } else if value <= 500.0 {
+        50.0
+    } else {
+        100.0
+    };
+    ((value / step).ceil() * step).max(10.0)
+}
+
 fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let stats = app.typing().stats();
+    let samples = app.typing().wpm_history();
+    let show_graph = app.graph_open() && !samples.is_empty() && area.height >= 11;
+
+    let chart_width = area.width.min(60);
+    // Extra chart rows for the x-axis line and its labels.
+    let graph_rows = if show_graph {
+        (area.height as usize).saturating_sub(8).clamp(3, 8)
+    } else {
+        0
+    };
+    let chart_height = graph_rows as u16 + 2;
+
+    let results_height = if show_graph { 6 + chart_height } else { 4 };
     let [_, middle, _] = Layout::vertical([
         Constraint::Fill(1),
-        Constraint::Length(3),
+        Constraint::Length(results_height),
         Constraint::Fill(1),
     ])
     .areas(area);
@@ -269,7 +301,107 @@ fn draw_results(frame: &mut Frame, area: Rect, app: &App) {
         )),
     ];
 
-    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
+    let hint = if show_graph {
+        "g hide graph · enter restart"
+    } else {
+        "g graph · enter restart"
+    };
+
+    if show_graph {
+        let [stats_area, hint_area, _, title_area, chart_area] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(chart_height),
+        ])
+        .areas(middle);
+
+        frame.render_widget(
+            Paragraph::new(lines).alignment(Alignment::Center),
+            stats_area,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(DIM))))
+                .alignment(Alignment::Center),
+            hint_area,
+        );
+
+        let max = nice_max(
+            samples
+                .iter()
+                .copied()
+                .filter(|value| value.is_finite())
+                .fold(0.0, f64::max),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "wpm over time",
+                Style::default().fg(DIM),
+            )))
+            .alignment(Alignment::Center),
+            title_area,
+        );
+
+        let points: Vec<(f64, f64)> = samples
+            .iter()
+            .enumerate()
+            .map(|(index, &wpm)| ((index + 1) as f64, wpm))
+            .collect();
+        let x_end = samples.len() as f64;
+        let datasets = vec![
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(ACCENT))
+                .data(&points),
+        ];
+        let label_style = Style::default().fg(DIM);
+        let x_labels = vec![
+            Line::from(Span::styled("0s", label_style)),
+            Line::from(Span::styled(format!("{}s", samples.len()), label_style)),
+        ];
+        let y_labels = vec![
+            Line::from(Span::styled("0".to_string(), label_style)),
+            Line::from(Span::styled(format!("{:.0}", max / 2.0), label_style)),
+            Line::from(Span::styled(format!("{:.0}", max), label_style)),
+        ];
+        let chart = Chart::new(datasets)
+            .x_axis(
+                Axis::default()
+                    .style(label_style)
+                    .bounds([0.0, x_end.max(1.0)])
+                    .labels(x_labels)
+                    .labels_alignment(Alignment::Center),
+            )
+            .y_axis(
+                Axis::default()
+                    .style(label_style)
+                    .bounds([0.0, max])
+                    .labels(y_labels)
+                    .labels_alignment(Alignment::Right),
+            );
+
+        let chart_x = area.x + area.width.saturating_sub(chart_width) / 2;
+        let chart_rect = Rect {
+            x: chart_x,
+            width: chart_width,
+            ..chart_area
+        };
+        frame.render_widget(chart, chart_rect);
+    } else {
+        let [stats_area, hint_area] =
+            Layout::vertical([Constraint::Length(3), Constraint::Length(1)]).areas(middle);
+        frame.render_widget(
+            Paragraph::new(lines).alignment(Alignment::Center),
+            stats_area,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(DIM))))
+                .alignment(Alignment::Center),
+            hint_area,
+        );
+    }
 }
 
 /// The escape menu: the logo, the current settings, and the version.
@@ -595,11 +727,83 @@ mod tests {
         assert!(text.contains("accuracy"));
     }
 
+    fn finish_typing(app: &mut App) {
+        let words: Vec<String> = app.typing().words().to_vec();
+        for (index, word) in words.into_iter().enumerate() {
+            if index > 0 {
+                app.handle_key(crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(' '),
+                    crossterm::event::KeyModifiers::NONE,
+                ));
+            }
+            for c in word.chars() {
+                app.handle_key(crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Char(c),
+                    crossterm::event::KeyModifiers::NONE,
+                ));
+            }
+        }
+    }
+
+    fn has_braille(text: &str) -> bool {
+        text.chars().any(|c| ('\u{2800}'..='\u{28FF}').contains(&c))
+    }
+
+    #[test]
+    fn graph_is_hidden_by_default_and_toggles_with_g() {
+        let mut app = App::new(Mode::Words(3));
+        finish_typing(&mut app);
+        assert!(app.typing().finished());
+
+        let hidden = screen_text(&app);
+        assert!(!has_braille(&hidden), "graph should be hidden by default");
+        assert!(hidden.contains("g graph"));
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('g'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let shown = screen_text(&app);
+        let samples = app.typing().wpm_history();
+        assert!(has_braille(&shown), "graph should render braille cells");
+        assert!(shown.contains("hide graph"));
+        assert!(shown.contains("wpm over time"));
+        assert!(shown.contains("└"), "axes missing");
+        assert!(
+            shown.contains(&format!("{}s", samples.len())),
+            "x-axis end label missing"
+        );
+        let max = nice_max(samples.into_iter().fold(0.0, f64::max));
+        assert!(
+            shown.contains(&format!("{max:.0}")),
+            "y-axis top label {max} missing"
+        );
+        assert!(
+            shown.contains(&format!("{:.0}", max / 2.0)),
+            "y-axis middle label missing"
+        );
+
+        app.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('g'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(!has_braille(&screen_text(&app)));
+    }
+
     fn line_text(line: &Line<'_>) -> String {
         line.spans
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
+    }
+
+    #[test]
+    fn graph_y_axis_scales_to_clean_steps() {
+        assert_eq!(nice_max(0.0), 10.0);
+        assert_eq!(nice_max(47.0), 50.0);
+        assert_eq!(nice_max(50.0), 50.0);
+        assert_eq!(nice_max(51.0), 60.0);
+        assert_eq!(nice_max(120.0), 150.0);
     }
 
     #[test]

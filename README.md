@@ -63,6 +63,7 @@ adjusted in the menu (`Esc`).
 | `↑`/`↓`     | Select a row (while the menu is open) |
 | `←`/`→`     | Change the selected row (while the menu is open) |
 | `Enter`     | Restart with new words; finish a zen or infinite test; in the menu, edit/activate the selected row |
+| `G`         | Show/hide the WPM graph after finishing a test |
 | `Ctrl+C`    | Quit                               |
 
 ## Disclaimer
