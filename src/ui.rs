@@ -539,7 +539,15 @@ fn menu_rows(app: &App) -> Vec<MenuRowData> {
         Mode::Quotes(length) => ("quotes", "length", length.as_str().to_string()),
         Mode::Infinite => ("infinite", "value", "—".to_string()),
     };
-    let on_off = |enabled: bool| if enabled { "on" } else { "off" }.to_string();
+    let on_off = |enabled: bool| {
+        if !app.supports_word_transforms() {
+            "—".to_string()
+        } else if enabled {
+            "on".to_string()
+        } else {
+            "off".to_string()
+        }
+    };
     vec![
         MenuRowData {
             label: "mode",
@@ -638,6 +646,25 @@ mod tests {
         assert!(text.contains("esc close"));
         assert!(text.contains("enter edit"));
         assert!(text.contains(LOGO.lines().next().unwrap()));
+    }
+
+    #[test]
+    fn menu_shows_dashes_for_transforms_in_zen_and_quotes() {
+        let row_value = |app: &App, label: &str| {
+            menu_rows(app)
+                .into_iter()
+                .find(|row| row.label == label)
+                .unwrap()
+                .value
+        };
+        for mode in [Mode::Zen, Mode::Quotes(crate::typing::QuoteLength::Medium)] {
+            let app = App::new(mode);
+            assert_eq!(row_value(&app, "punctuation"), "—");
+            assert_eq!(row_value(&app, "numbers"), "—");
+        }
+        let app = App::new(Mode::Infinite);
+        assert_eq!(row_value(&app, "punctuation"), "off");
+        assert_eq!(row_value(&app, "numbers"), "off");
     }
 
     #[test]

@@ -197,6 +197,12 @@ impl App {
         self.numbers
     }
 
+    /// Whether the punctuation/numbers transforms apply in the active mode.
+    /// Zen has no target text and quotes are typed verbatim, so they don't.
+    pub fn supports_word_transforms(&self) -> bool {
+        matches!(self.mode, Mode::Time(_) | Mode::Words(_) | Mode::Infinite)
+    }
+
     /// The currently highlighted menu row.
     pub fn menu_row(&self) -> MenuRow {
         self.menu_row
@@ -208,11 +214,17 @@ impl App {
     }
 
     fn toggle_punctuation(&mut self) {
+        if !self.supports_word_transforms() {
+            return;
+        }
         self.punctuation = !self.punctuation;
         self.restart();
     }
 
     fn toggle_numbers(&mut self) {
+        if !self.supports_word_transforms() {
+            return;
+        }
         self.numbers = !self.numbers;
         self.restart();
     }
@@ -705,6 +717,39 @@ mod tests {
         press(&mut app, KeyCode::Down); // numbers row
         press(&mut app, KeyCode::Enter);
         assert!(app.numbers());
+    }
+
+    #[test]
+    fn zen_and_quotes_disable_punctuation_and_numbers() {
+        for mode in [Mode::Zen, Mode::Quotes(QuoteLength::Medium)] {
+            let mut app = App::new(mode);
+            assert!(!app.supports_word_transforms());
+
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Down); // punctuation row
+            press(&mut app, KeyCode::Right);
+            press(&mut app, KeyCode::Enter);
+            assert!(!app.punctuation());
+
+            press(&mut app, KeyCode::Down); // numbers row
+            press(&mut app, KeyCode::Right);
+            press(&mut app, KeyCode::Enter);
+            assert!(!app.numbers());
+        }
+    }
+
+    #[test]
+    fn word_modes_still_allow_punctuation_and_numbers() {
+        for mode in [
+            Mode::Time(Duration::from_secs(30)),
+            Mode::Infinite,
+            Mode::Words(10),
+        ] {
+            let app = App::new(mode);
+            assert!(app.supports_word_transforms());
+        }
     }
 
     #[test]
